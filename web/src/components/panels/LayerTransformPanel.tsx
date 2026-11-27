@@ -132,6 +132,7 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
         </div>
         <button
           type="button"
+          aria-label="Reset transform to default"
           disabled={isLocked}
           onClick={handleResetTransform}
           title="Reset transform to default"
