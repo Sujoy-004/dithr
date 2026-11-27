@@ -1,0 +1,258 @@
+/**
+ * Session Crash Recovery Service — Phase 03 Plan 01 (D-03, D-04, T-03-01, WORK-02).
+ * Provides dual-tier persistence:
+ * 1. Synchronous lightweight JSON state (WorkspaceProjectState_v1) in sessionStorage.
+ * 2. Asynchronous raw media Blobs in IndexedDB (idb) keyed by immutable UUID.
+ * Includes an automated startup janitor that evicts blobs older than 24 hours.
+ */
+
+import { openDB, type IDBPDatabase } from 'idb';
+import type {
+  CachedMediaBlob,
+  RecoveredSession,
+  WorkspaceProjectState_v1,
+} from '../types/workspace';
+
+export const SESSION_STORAGE_KEY = 'dithr_active_session_v1';
+export const DB_NAME = 'dithr_cache_db';
+export const DB_VERSION = 1;
+export const STORE_NAME = 'media_blobs';
+export const MAX_BLOB_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+let cachedDb: IDBPDatabase<any> | null = null;
+let dbPromise: Promise<IDBPDatabase<any> | null> | null = null;
+
+/**
+ * Acquire or initialize the IndexedDB connection via idb.
+ */
+export async function getDb(): Promise<IDBPDatabase<any> | null> {
+  if (cachedDb) {
+    return cachedDb;
+  }
+  if (typeof indexedDB === 'undefined') {
+    return null;
+  }
+  if (!dbPromise) {
+    dbPromise = openDB(DB_NAME, DB_VERSION, {
+      upgrade(db) {
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        }
+      },
+    })
+      .then((db) => {
+        cachedDb = db;
+        return db;
+      })
+      .catch((err) => {
+        console.warn('[SessionRecovery] Failed to open IndexedDB:', err);
+        return null;
+      });
+  }
+  return dbPromise;
+}
+
+/**
+ * Test utility: reset database handle for hermetic test suites.
+ */
+export function resetDbForTesting(db: any = null): void {
+  cachedDb = db;
+  dbPromise = db ? Promise.resolve(db) : null;
+}
+
+/**
+ * Checks if a valid, uncorrupted recovery session exists in sessionStorage (D-04).
+ */
+export function hasRecoverableSession(): boolean {
+  if (typeof window === 'undefined' || typeof sessionStorage === 'undefined') {
+    return false;
+  }
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    // Tamper mitigation T-03-01: validate schema version and basic shape
+    return Boolean(
+      parsed &&
+      parsed.version === 1 &&
+      Array.isArray(parsed.layers) &&
+      typeof parsed.timestamp === 'number'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persists project state to sessionStorage and associated media Blobs to IndexedDB (D-03).
+ */
+export async function saveSession(
+  state: WorkspaceProjectState_v1,
+  mediaMap?: Map<string, Blob> | Record<string, Blob>
+): Promise<void> {
+  // Validate schema version
+  if (!state || state.version !== 1) {
+    console.warn('[SessionRecovery] Refusing to persist invalid state schema version');
+    return;
+  }
+
+  // 1. Tier 1: Save JSON snapshot to sessionStorage
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      const serialized = JSON.stringify(state);
+      sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
+    } catch (err: any) {
+      console.warn('[SessionRecovery] Failed to save state to sessionStorage (quota?):', err?.message);
+    }
+  }
+
+  // 2. Tier 2: Save active media Blobs to IndexedDB
+  if (mediaMap) {
+    try {
+      const db = await getDb();
+      if (db) {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const entries = mediaMap instanceof Map ? Array.from(mediaMap.entries()) : Object.entries(mediaMap);
+
+        const now = Date.now();
+        for (const [id, blob] of entries) {
+          if (id && blob) {
+            const record: CachedMediaBlob = {
+              id,
+              blob,
+              name: (blob as any).name || id,
+              type: blob.type || 'application/octet-stream',
+              updatedAt: now,
+            };
+            await store.put(record);
+          }
+        }
+        await tx.done;
+      }
+    } catch (err: any) {
+      console.warn('[SessionRecovery] Failed to store media blob in IndexedDB:', err?.message);
+    }
+  }
+}
+
+/**
+ * Loads and deserializes recoverable session from sessionStorage + IndexedDB (D-03, D-04).
+ * Returns null if no session exists or if payload fails schema validation (T-03-01).
+ */
+export async function loadSession(): Promise<RecoveredSession | null> {
+  if (typeof sessionStorage === 'undefined') {
+    return null;
+  }
+
+  let state: WorkspaceProjectState_v1 | null = null;
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw);
+    // T-03-01: Tampering check - fallback to clean state on parsing/version failure
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.layers)) {
+      console.warn('[SessionRecovery] Corrupted or unsupported session version. Discarding.');
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    state = parsed as WorkspaceProjectState_v1;
+  } catch (err: any) {
+    console.warn('[SessionRecovery] Failed to parse session JSON from storage:', err?.message);
+    sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    return null;
+  }
+
+  const mediaMap = new Map<string, Blob>();
+
+  // Fetch cached media blobs referenced in layers
+  try {
+    const db = await getDb();
+    if (db && state.layers) {
+      for (const layer of state.layers) {
+        if (layer.mediaId) {
+          const record = (await db.get(STORE_NAME, layer.mediaId)) as CachedMediaBlob | undefined;
+          if (record && record.blob) {
+            mediaMap.set(layer.mediaId, record.blob);
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[SessionRecovery] Error reading cached blobs from IndexedDB:', err?.message);
+  }
+
+  return { state, mediaMap };
+}
+
+/**
+ * Purges session state from sessionStorage and clears temporary cached blobs (D-04, D-19).
+ */
+export async function clearSession(): Promise<void> {
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (err: any) {
+      console.warn('[SessionRecovery] Error clearing sessionStorage:', err?.message);
+    }
+  }
+
+  try {
+    const db = await getDb();
+    if (db) {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      await tx.objectStore(STORE_NAME).clear();
+      await tx.done;
+    }
+  } catch (err: any) {
+    console.warn('[SessionRecovery] Error clearing IndexedDB media blobs:', err?.message);
+  }
+}
+
+/**
+ * Automated startup janitor: deletes cached media blobs older than 24 hours (D-03).
+ * Prevents orphan accumulation when users close tabs without saving.
+ */
+export async function runStartupJanitor(): Promise<number> {
+  try {
+    const db = await getDb();
+    if (!db) return 0;
+
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const records = (await store.getAll()) as CachedMediaBlob[];
+    const now = Date.now();
+    let evictedCount = 0;
+
+    for (const record of records) {
+      if (now - record.updatedAt > MAX_BLOB_AGE_MS) {
+        await store.delete(record.id);
+        evictedCount++;
+      }
+    }
+
+    await tx.done;
+    if (evictedCount > 0) {
+      console.info(`[SessionRecovery] Janitor pruned ${evictedCount} orphaned media blob(s).`);
+    }
+    return evictedCount;
+  } catch (err: any) {
+    console.warn('[SessionRecovery] Startup janitor run encountered an error:', err?.message);
+    return 0;
+  }
+}
+
+// Auto-run startup janitor in browser context
+if (typeof window !== 'undefined' && typeof indexedDB !== 'undefined') {
+  // Fire and forget janitor on idle
+  if (typeof requestIdleCallback !== 'undefined') {
+    requestIdleCallback(() => {
+      runStartupJanitor().catch(() => {});
+    });
+  } else {
+    setTimeout(() => {
+      runStartupJanitor().catch(() => {});
+    }, 2000);
+  }
+}
