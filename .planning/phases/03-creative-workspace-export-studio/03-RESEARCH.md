@@ -794,15 +794,15 @@ export async function renderOffscreenFrame(
 
 ---
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **How should multi-layer video playback sync across tracks?**
    - *What we know:* Video layers have HTMLVideoElement sources that can play independently.
    - *What's unclear:* Can multiple 1080p video elements play synchronously at 60 FPS without frame lag?
-   - *Recommendation:* Limit multi-video layers to 2 active video streams simultaneously; static image and 3D point cloud layers have negligible playback cost.
+   - *Resolution:* RESOLVED: Limit multi-video layers to 2 active video streams simultaneously; static image and 3D point cloud layers have negligible playback cost. Tier budget guards enforce this limit automatically.
 2. **Should temporary media in IndexedDB be automatically purged on clean session close?**
    - *What we know:* Tab close events (`beforeunload`) are unreliable for asynchronous IndexedDB deletes.
-   - *Recommendation:* Run a startup janitor that purges orphaned media blobs older than 24 hours unless marked as restored.
+   - *Resolution:* RESOLVED: Run a startup janitor that purges orphaned media blobs older than 24 hours on app boot unless currently marked as the active restored session.
 
 ---
 
