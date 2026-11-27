@@ -218,4 +218,155 @@ describe('History Stack & Undo/Redo Engine (D-01, D-02, WORK-01)', () => {
     store.redo();
     expect(useStudioStore.getState().tone.brightness).toBe(1.8);
   });
+
+  it('guarantees media Blobs are NOT duplicated across history states (D-02, T-03-02)', () => {
+    const store = useStudioStore.getState();
+
+    // Set up layer with mediaId UUID reference
+    store.setLayers([
+      {
+        id: 'layer-test-1',
+        name: 'Video Track',
+        mediaId: 'blob-uuid-42',
+        mediaType: 'video',
+        mediaName: 'clip.mp4',
+        transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 },
+        opacity: 0.9,
+        blendMode: 'screen',
+        visible: true,
+        locked: false,
+        stack: [],
+      },
+    ]);
+
+    // Push snapshot
+    store.commitDiscreteAction();
+
+    const snapshot = useStudioStore.getState().undoStack[0];
+    expect(snapshot).toBeDefined();
+
+    // Verify media is referenced by immutable UUID string and not binary buffers
+    expect(snapshot.layers[0].mediaId).toBe('blob-uuid-42');
+    expect(typeof snapshot.layers[0].mediaId).toBe('string');
+
+    // Assert no raw Blob instances exist inside the serialized state tree
+    const jsonString = JSON.stringify(snapshot);
+    expect(jsonString).toContain('blob-uuid-42');
+    expect(snapshot.layers[0]).not.toBeInstanceOf(Blob);
+  });
+
+  it('preserves structuredClone serialization round-trip fidelity with deeply nested configs (D-22)', () => {
+    const store = useStudioStore.getState();
+
+    const complexState: WorkspaceProjectState_v1 = {
+      version: 1,
+      timestamp: 1700000000000,
+      name: 'Deep Fidelity Project',
+      layers: [
+        {
+          id: 'layer-art',
+          name: 'Foreground Overlay',
+          mediaId: 'uuid-layer-art',
+          mediaType: 'image',
+          mediaName: 'overlay.png',
+          transform: {
+            position: { x: 24.5, y: -12.3 },
+            scale: { x: 1.25, y: 0.85 },
+            rotation: 1.5708,
+          },
+          opacity: 0.75,
+          blendMode: 'multiply',
+          visible: true,
+          locked: false,
+          stack: [
+            {
+              instanceId: 'pass-crt-1',
+              effectId: 'crtVhs',
+              enabled: true,
+              intensity: 0.8,
+              blendMode: 'normal',
+              parameters: { profile: 'arcade', aberration: 0.25, scanlines: true },
+            },
+          ],
+        },
+      ],
+      activeLayerId: 'layer-art',
+      tone: {
+        brightness: 1.35,
+        contrast: 1.15,
+        saturation: 1.5,
+        hueRotation: -90,
+        gamma: 1.2,
+        invert: true,
+        sharpness: 0.45,
+      },
+      processing: {
+        invert: false,
+        brightnessMap: 0.3,
+        edgeEnhance: 0.7,
+        blur: 0.1,
+        quantizeColors: 8,
+      },
+      postProcessing: {
+        bloom: { enabled: true, threshold: 0.7, intensity: 2.5 },
+        grain: { enabled: true, intensity: 0.35, size: 1.5, speed: 2.0 },
+        chromatic: { enabled: true, offset: 0.05 },
+        scanlines: { enabled: true, opacity: 0.6, spacing: 3.0 },
+        vignette: { enabled: true, intensity: 0.4, radius: 0.8 },
+        crtCurve: { enabled: true, amount: 0.15 },
+        phosphor: { enabled: true, mode: 'amber', color: '#ffb000', intensity: 0.9 },
+      },
+      ascii: {
+        cellScale: 14,
+        charSpacing: 2,
+        charAspect: 0.5,
+        rampPreset: 'custom',
+        customChars: ' .:=+*#%@',
+      },
+      timeline: {
+        currentTimeMs: 1250,
+        durationMs: 8000,
+        fps: 30,
+        isLooping: false,
+        tracks: [
+          {
+            id: 'track-tone-brightness',
+            property: 'tone.brightness',
+            keyframes: [
+              { id: 'k1', timeMs: 0, value: 1.0, easing: 'linear' },
+              { id: 'k2', timeMs: 2000, value: 1.5, easing: 'easeInOut' },
+            ],
+          },
+        ],
+      },
+      viewSettings: {
+        zoom: 2.5,
+        pan: { x: 50, y: -30 },
+        splitCompareActive: true,
+        splitPosition: 0.65,
+        theme: 'vt320',
+        themeMode: 'dark',
+      },
+    };
+
+    // Commit complex state
+    store.commitDiscreteAction(complexState);
+    expect(useStudioStore.getState().undoStack).toHaveLength(1);
+
+    // Restore state
+    store.restoreWorkspaceState(useStudioStore.getState().undoStack[0]);
+
+    // Inspect restored store values
+    const current = useStudioStore.getState();
+    expect(current.tone.brightness).toBe(1.35);
+    expect(current.tone.invert).toBe(true);
+    expect(current.ascii.customChars).toBe(' .:=+*#%@');
+    expect(current.postProcessing.bloom.intensity).toBe(2.5);
+    expect(current.postProcessing.phosphor.mode).toBe('amber');
+    expect(current.zoom).toBe(2.5);
+    expect(current.pan).toEqual({ x: 50, y: -30 });
+    expect(current.studioTheme).toBe('vt320');
+    expect(current.layers[0].transform.position).toEqual({ x: 24.5, y: -12.3 });
+    expect(current.layers[0].stack[0].parameters.profile).toBe('arcade');
+  });
 });

@@ -197,6 +197,44 @@ describe('Session Recovery Service (D-03, D-04, T-03-01, WORK-02)', () => {
     // Should not throw
     await expect(saveSession(mockProjectState)).resolves.not.toThrow();
   });
+
+  it('gracefully handles IndexedDB write errors without crashing', async () => {
+    mockDb.transaction.mockImplementationOnce(() => {
+      throw new Error('IndexedDB Transaction Aborted');
+    });
+
+    const mediaMap = new Map<string, Blob>([['media-1', new Blob()]]);
+    await expect(saveSession(mockProjectState, mediaMap)).resolves.not.toThrow();
+  });
+
+  it('mitigates tampering by falling back to clean state on invalid schema version (T-03-01)', async () => {
+    // Session with unsupported version
+    const tampered = { ...mockProjectState, version: 2 };
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(tampered));
+
+    const result = await loadSession();
+    expect(result).toBeNull();
+    // Tampered payload was purged
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it('guarantees clearSession leaves zero dangling records across storage tiers (D-04, D-19)', async () => {
+    // Add multiple items in sessionStorage and mockDb
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(mockProjectState));
+    mockDb._records.set('blob-1', { id: 'blob-1', blob: new Blob() });
+    mockDb._records.set('blob-2', { id: 'blob-2', blob: new Blob() });
+    mockDb._records.set('blob-3', { id: 'blob-3', blob: new Blob() });
+
+    expect(mockDb._records.size).toBe(3);
+    expect(hasRecoverableSession()).toBe(true);
+
+    await clearSession();
+
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    expect(mockDb._records.size).toBe(0);
+    expect(hasRecoverableSession()).toBe(false);
+    expect(await loadSession()).toBeNull();
+  });
 });
 
 describe('RecoveryPromptModal Component (UI-SPEC, D-04)', () => {
