@@ -15,7 +15,7 @@ import {
 } from '../graph/GraphCompiler';
 import { evaluateTierBudget, type QualityTier } from '../capabilities';
 import type { WorkspaceLayer, LayerTransform } from '../../types/workspace';
-import type { ActiveEffectPass, BlendMode, EffectEnvironment } from '../registry/types';
+import type { BlendMode, EffectEnvironment } from '../registry/types';
 import type { PostProcessingSettings } from '../../types/studio';
 import {
   buildPostProcessNode,

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
 import { uniform, vec2, vec4, float } from 'three/tsl';
 import {
@@ -7,13 +7,11 @@ import {
   transformUvCpu,
   compositeLayerCpu,
 } from '../engine/compositing/blendModes';
-import {
-  LayerCompositor,
-  TIER_MAX_LAYERS,
-} from '../engine/compositing/LayerCompositor';
+import { LayerCompositor } from '../engine/compositing/LayerCompositor';
 import { PassPool } from '../engine/graph/PassPool';
 import type { WorkspaceLayer } from '../types/workspace';
 import { StudioPipeline } from '../engine/Pipeline';
+import { useStudioStore } from '../store/useStudioStore';
 
 describe('Layer Compositing & Linear Blend Modes (Task 1: D-06, T-03-04, WORK-03)', () => {
   describe('Linear Light Blend Mode Mathematics (D-06)', () => {
@@ -352,6 +350,192 @@ describe('Layer Compositing & Linear Blend Modes (Task 1: D-06, T-03-04, WORK-03
       expect(pipeline.getLayerCompositor().hasMultipleLayers()).toBe(true);
 
       pipeline.dispose();
+    });
+  });
+
+  describe('layersSlice State & History Integration (Task 3: D-01, D-05, WORK-01, WORK-03)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      useStudioStore.getState().clearHistory();
+      useStudioStore.getState().clearStack();
+      useStudioStore.getState().setLayers([]);
+      useStudioStore.getState().setActiveLayerId(null);
+    });
+
+    afterEach(() => {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    });
+
+    it('adds a new layer, sets active ID, and commits a discrete history action', () => {
+      const store = useStudioStore.getState();
+      expect(store.layers).toHaveLength(0);
+      expect(store.undoStack).toHaveLength(0);
+
+      const id = store.addLayer({ name: 'Background Art' });
+      expect(id).toBeDefined();
+
+      const state = useStudioStore.getState();
+      expect(state.layers).toHaveLength(1);
+      expect(state.layers[0].id).toBe(id);
+      expect(state.layers[0].name).toBe('Background Art');
+      expect(state.activeLayerId).toBe(id);
+      expect(state.undoStack).toHaveLength(1);
+      expect(state.canUndo()).toBe(true);
+    });
+
+    it('duplicates a layer with a unique UUID and cloned stack', () => {
+      const store = useStudioStore.getState();
+      const parentId = store.addLayer({
+        name: 'Original Layer',
+        stack: [
+          {
+            instanceId: 'p-1',
+            effectId: 'ascii',
+            enabled: true,
+            intensity: 1,
+            blendMode: 'normal',
+            parameters: {},
+          },
+        ],
+      });
+
+      const cloneId = store.duplicateLayer(parentId);
+      expect(cloneId).toBeDefined();
+      expect(cloneId).not.toBe(parentId);
+
+      const state = useStudioStore.getState();
+      expect(state.layers).toHaveLength(2);
+      expect(state.layers[1].id).toBe(cloneId);
+      expect(state.layers[1].name).toBe('Original Layer Copy');
+      expect(state.layers[1].stack).toHaveLength(1);
+      // InstanceId of duplicated pass is refreshed
+      expect(state.layers[1].stack[0].instanceId).not.toBe('p-1');
+      expect(state.activeLayerId).toBe(cloneId);
+    });
+
+    it('reorders layers and commits discrete action', () => {
+      const store = useStudioStore.getState();
+      store.addLayer({ name: 'Bottom' });
+      store.addLayer({ name: 'Middle' });
+      store.addLayer({ name: 'Top' });
+
+      expect(useStudioStore.getState().layers.map((l) => l.name)).toEqual([
+        'Bottom',
+        'Middle',
+        'Top',
+      ]);
+
+      // Move Bottom (index 0) to Top (index 2)
+      store.reorderLayers(0, 2);
+      expect(useStudioStore.getState().layers.map((l) => l.name)).toEqual([
+        'Middle',
+        'Top',
+        'Bottom',
+      ]);
+    });
+
+    it('removes a layer and reassigns active layer ID cleanly', () => {
+      const store = useStudioStore.getState();
+      const l1 = store.addLayer({ name: 'Layer 1' });
+      const l2 = store.addLayer({ name: 'Layer 2' });
+
+      expect(useStudioStore.getState().activeLayerId).toBe(l2);
+
+      store.removeLayer(l2);
+      const state = useStudioStore.getState();
+      expect(state.layers).toHaveLength(1);
+      expect(state.layers[0].id).toBe(l1);
+      expect(state.activeLayerId).toBe(l1);
+
+      store.removeLayer(l1);
+      expect(useStudioStore.getState().layers).toHaveLength(0);
+      expect(useStudioStore.getState().activeLayerId).toBeNull();
+    });
+
+    it('debounces continuous transform adjustments over 300ms window (D-01)', () => {
+      const store = useStudioStore.getState();
+      const id = store.addLayer({ name: 'Transform Layer' });
+      const initialUndoCount = useStudioStore.getState().undoStack.length;
+
+      // Rapid continuous updates within 300ms
+      store.updateLayerTransform(id, { position: { x: 0.1, y: 0.1 } });
+      vi.advanceTimersByTime(50);
+      store.updateLayerTransform(id, { position: { x: 0.2, y: 0.2 } });
+      vi.advanceTimersByTime(50);
+      store.updateLayerTransform(id, { position: { x: 0.3, y: 0.3 } });
+
+      // Pending continuous action has not yet committed to undoStack
+      expect(useStudioStore.getState().undoStack.length).toBe(initialUndoCount);
+
+      // Advance past 300ms debounce window
+      vi.advanceTimersByTime(300);
+
+      // Now exactly one consolidated undo step is committed
+      expect(useStudioStore.getState().undoStack.length).toBe(initialUndoCount + 1);
+
+      // Undoing reverts to original position (0, 0)
+      store.undo();
+      const undoneLayer = useStudioStore.getState().layers.find((l) => l.id === id);
+      expect(undoneLayer?.transform.position).toEqual({ x: 0, y: 0 });
+    });
+
+    it('debounces continuous opacity slider adjustments over 300ms window (D-01)', () => {
+      const store = useStudioStore.getState();
+      const id = store.addLayer({ name: 'Opacity Layer', opacity: 1.0 });
+      const initialUndoCount = useStudioStore.getState().undoStack.length;
+
+      store.setLayerOpacity(id, 0.8);
+      vi.advanceTimersByTime(100);
+      store.setLayerOpacity(id, 0.6);
+      vi.advanceTimersByTime(100);
+      store.setLayerOpacity(id, 0.4);
+
+      expect(useStudioStore.getState().undoStack.length).toBe(initialUndoCount);
+
+      vi.advanceTimersByTime(300);
+      expect(useStudioStore.getState().undoStack.length).toBe(initialUndoCount + 1);
+
+      store.undo();
+      const undoneLayer = useStudioStore.getState().layers.find((l) => l.id === id);
+      expect(undoneLayer?.opacity).toBe(1.0);
+    });
+
+    it('toggles visibility and lock, and sets blend modes', () => {
+      const store = useStudioStore.getState();
+      const id = store.addLayer({ name: 'Toggles Layer' });
+
+      expect(useStudioStore.getState().layers[0].visible).toBe(true);
+      store.toggleLayerVisibility(id);
+      expect(useStudioStore.getState().layers[0].visible).toBe(false);
+
+      expect(useStudioStore.getState().layers[0].locked).toBe(false);
+      store.toggleLayerLock(id);
+      expect(useStudioStore.getState().layers[0].locked).toBe(true);
+
+      store.setLayerBlendMode(id, 'multiply');
+      expect(useStudioStore.getState().layers[0].blendMode).toBe('multiply');
+
+      store.updateLayerName(id, 'Renamed Layer');
+      expect(useStudioStore.getState().layers[0].name).toBe('Renamed Layer');
+    });
+
+    it('supports full undo and redo of discrete layer additions and deletions', () => {
+      const store = useStudioStore.getState();
+
+      const l1 = store.addLayer({ name: 'First' });
+      const l2 = store.addLayer({ name: 'Second' });
+      expect(useStudioStore.getState().layers).toHaveLength(2);
+
+      // Undo adding second layer
+      store.undo();
+      expect(useStudioStore.getState().layers).toHaveLength(1);
+      expect(useStudioStore.getState().layers[0].id).toBe(l1);
+
+      // Redo adding second layer
+      store.redo();
+      expect(useStudioStore.getState().layers).toHaveLength(2);
+      expect(useStudioStore.getState().layers[1].id).toBe(l2);
     });
   });
 });

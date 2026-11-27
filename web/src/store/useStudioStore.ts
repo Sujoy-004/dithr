@@ -31,6 +31,12 @@ import {
   MAX_HISTORY_DEPTH,
 } from './historySlice';
 export { MAX_HISTORY_DEPTH };
+import {
+  createLayersSlice,
+  type LayersSlice,
+  DEFAULT_LAYER_TRANSFORM,
+} from './layersSlice';
+export { DEFAULT_LAYER_TRANSFORM };
 import type { QualityTier, GpuCapabilities } from '../engine/capabilities';
 import { getEffectDefinition } from '../engine/registry';
 import {
@@ -86,13 +92,7 @@ type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
 };
 
-interface StudioState extends MediaState, HistorySlice {
-  // Multi-layer composition state (D-05, D-22)
-  layers: WorkspaceLayer[];
-  activeLayerId: string | null;
-  setLayers: (layers: WorkspaceLayer[]) => void;
-  setActiveLayerId: (id: string | null) => void;
-
+interface StudioState extends MediaState, HistorySlice, LayersSlice {
   // Timeline animation state (D-09, D-10, D-22)
   timeline: WorkspaceTimelineState;
   setTimeline: (timeline: Partial<WorkspaceTimelineState>) => void;
@@ -513,11 +513,21 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   // History Slice & Project Serialization (D-01, D-02, D-22)
   ...createHistorySlice(set, get),
 
-  // Multi-layer composition state (D-05, D-22)
-  layers: [],
-  activeLayerId: null,
-  setLayers: (layers) => set({ layers }),
-  setActiveLayerId: (activeLayerId) => set({ activeLayerId }),
+  // Multi-layer composition state (D-05, D-06, WORK-03)
+  ...createLayersSlice(set, get),
+
+  syncPipelineLayers: () => {
+    const s = get();
+    activePipeline?.syncLayers(s.layers, s.activeTier);
+    const activeLayer = s.layers.find((l: WorkspaceLayer) => l.id === s.activeLayerId);
+    if (activeLayer) {
+      activePipeline?.syncStack(activeLayer.stack, s.activeTier);
+    }
+  },
+
+  disposePipelineLayer: (id: string) => {
+    activePipeline?.disposeLayer(id);
+  },
 
   // Timeline animation state (D-09, D-10, D-22)
   timeline: {
@@ -582,6 +592,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     const activeLayer = snapshot.layers.find((l) => l.id === snapshot.activeLayerId) || snapshot.layers[0];
     const stack = activeLayer ? activeLayer.stack : (snapshot.layers[0]?.stack ?? []);
 
+    activePipeline?.syncLayers(snapshot.layers, get().activeTier);
     activePipeline?.syncStack(stack, get().activeTier);
     activePipeline?.updateTone(snapshot.tone);
     activePipeline?.updateProcessing(snapshot.processing);
@@ -663,7 +674,13 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     };
     const next = [...get().activeStack, newPass];
     activePipeline?.syncStack(next, get().activeTier);
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    activePipeline?.syncLayers(nextLayers, get().activeTier);
     set({
+      layers: nextLayers,
       activeStack: next,
       selectedPassId: newPass.instanceId,
       effect: get().effect ?? toUiEffectMode(canonicalId),
@@ -689,7 +706,13 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       (m) => m.passInstanceId !== instanceId
     );
     activePipeline?.syncStack(next, state.activeTier);
+    const activeId = state.activeLayerId;
+    const nextLayers = state.layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    activePipeline?.syncLayers(nextLayers, state.activeTier);
     set({
+      layers: nextLayers,
       activeStack: next,
       selectedPassId: nextSelectedId,
       effect: next.length === 0 ? null : state.effect,
@@ -704,7 +727,13 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     if (get().activeStack.length === 0) return;
     get().commitDiscreteAction();
     activePipeline?.syncStack([], get().activeTier);
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: [] } : l
+    );
+    activePipeline?.syncLayers(nextLayers, get().activeTier);
     set({
+      layers: nextLayers,
       activeStack: [],
       selectedPassId: null,
       effect: null,
@@ -727,7 +756,12 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     get().commitDiscreteAction();
     const next = state.activeStack.toSpliced(fromIndex, 1).toSpliced(toIndex, 0, item);
     activePipeline?.syncStack(next, state.activeTier);
-    set({ activeStack: next });
+    const activeId = state.activeLayerId;
+    const nextLayers = state.layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    activePipeline?.syncLayers(nextLayers, state.activeTier);
+    set({ layers: nextLayers, activeStack: next });
   },
 
   toggleEffect: (instanceId) => {
@@ -737,7 +771,12 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       p.instanceId === instanceId ? { ...p, enabled: !p.enabled } : p
     );
     activePipeline?.syncStack(next, state.activeTier);
-    set({ activeStack: next });
+    const activeId = state.activeLayerId;
+    const nextLayers = state.layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    activePipeline?.syncLayers(nextLayers, state.activeTier);
+    set({ layers: nextLayers, activeStack: next });
   },
 
   duplicateEffect: (instanceId) => {
@@ -750,7 +789,13 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     clone.instanceId = generateInstanceId(original.effectId);
     const next = state.activeStack.toSpliced(index + 1, 0, clone);
     activePipeline?.syncStack(next, state.activeTier);
+    const activeId = state.activeLayerId;
+    const nextLayers = state.layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    activePipeline?.syncLayers(nextLayers, state.activeTier);
     set({
+      layers: nextLayers,
       activeStack: next,
       selectedPassId: clone.instanceId,
     });
@@ -763,7 +808,11 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       p.instanceId === instanceId ? { ...p, intensity: clamped } : p
     );
     activePipeline?.updateUniform(instanceId, 'intensity', clamped);
-    set({ activeStack: next });
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    set({ layers: nextLayers, activeStack: next });
   },
 
   setEffectBlendMode: (instanceId, mode) => {
@@ -773,7 +822,12 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       p.instanceId === instanceId ? { ...p, blendMode: mode } : p
     );
     activePipeline?.syncStack(next, state.activeTier);
-    set({ activeStack: next });
+    const activeId = state.activeLayerId;
+    const nextLayers = state.layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    activePipeline?.syncLayers(nextLayers, state.activeTier);
+    set({ layers: nextLayers, activeStack: next });
   },
 
   updatePassParam: (instanceId, paramKey, value) => {
@@ -829,8 +883,14 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       blendMode: 'normal',
       parameters: params,
     };
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: [pass] } : l
+    );
+    activePipeline?.syncLayers(nextLayers, get().activeTier);
     activePipeline?.syncStack([pass], get().activeTier);
     set({
+      layers: nextLayers,
       activeStack: [pass],
       selectedPassId: instanceId,
       effect: toUiEffectMode(canonicalId),
@@ -915,12 +975,18 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     if (!preset) return;
     get().commitDiscreteAction();
     const stack = materializeStack(preset.stack);
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack } : l
+    );
+    activePipeline?.syncLayers(nextLayers, get().activeTier);
     activePipeline?.syncStack(stack, get().activeTier);
     activePipeline?.updateTone(preset.tone);
     activePipeline?.updateProcessing(preset.processing);
     activePipeline?.updatePostProcessing(preset.postProcessing);
     activePipeline?.updateAscii(preset.ascii);
     set({
+      layers: nextLayers,
       activeStack: stack,
       selectedPassId: stack[0]?.instanceId ?? null,
       effect: stack[0] ? toUiEffectMode(stack[0].effectId) : null,
@@ -938,12 +1004,18 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     if (!preset) return;
     get().commitDiscreteAction();
     const stack = materializeStack(preset.stack);
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack } : l
+    );
+    activePipeline?.syncLayers(nextLayers, get().activeTier);
     activePipeline?.syncStack(stack, get().activeTier);
     activePipeline?.updateTone(preset.tone);
     activePipeline?.updateProcessing(preset.processing);
     activePipeline?.updatePostProcessing(preset.postProcessing);
     activePipeline?.updateAscii(preset.ascii);
     set({
+      layers: nextLayers,
       activeStack: stack,
       selectedPassId: stack[0]?.instanceId ?? null,
       effect: stack[0] ? toUiEffectMode(stack[0].effectId) : null,

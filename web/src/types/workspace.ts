@@ -45,6 +45,14 @@ export interface LayerTransform {
   rotation: number; // radians
 }
 
+export interface LayerMediaSource {
+  type: MediaType | null;
+  url?: string | null;
+  mediaId?: string | null;
+  naturalWidth?: number;
+  naturalHeight?: number;
+}
+
 export interface WorkspaceLayer {
   id: string;
   name: string;
@@ -52,6 +60,7 @@ export interface WorkspaceLayer {
   mediaId: string | null;
   mediaType: MediaType | null;
   mediaName: string | null;
+  mediaSource?: LayerMediaSource;
   transform: LayerTransform;
   opacity: number; // 0..1
   blendMode: BlendMode; // 'normal' | 'multiply' | 'screen' | 'add'
@@ -59,6 +68,8 @@ export interface WorkspaceLayer {
   locked: boolean;
   stack: ActiveEffectPass[];
 }
+
+export type Layer = WorkspaceLayer;
 
 export interface WorkspaceViewSettings {
   zoom: number;
