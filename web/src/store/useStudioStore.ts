@@ -861,7 +861,11 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       }
     }
     activePipeline?.updateUniform(instanceId, paramKey, value);
-    set({ activeStack: next });
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack: next } : l
+    );
+    set({ layers: nextLayers, activeStack: next });
   },
 
   setSingleEffectFastPath: (effectId) => {

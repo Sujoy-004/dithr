@@ -10,6 +10,7 @@ export interface ParameterSliderProps {
   format: (value: number) => string;
   onChange: (value: number) => void;
   isInt?: boolean;
+  disabled?: boolean;
 }
 
 /**
@@ -29,6 +30,7 @@ export default function ParameterSlider({
   format,
   onChange,
   isInt = false,
+  disabled = false,
 }: ParameterSliderProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(String(value));
@@ -54,19 +56,22 @@ export default function ParameterSlider({
   };
 
   const showReset =
-    defaultValue !== undefined && Math.abs(value - defaultValue) > (isInt ? 0.5 : 0.001);
+    !disabled &&
+    defaultValue !== undefined &&
+    Math.abs(value - defaultValue) > (isInt ? 0.5 : 0.001);
 
   const range = max - min;
   const pct = range > 0 ? Math.min(100, Math.max(0, ((value - min) / range) * 100)) : 0;
 
   return (
-    <div className="group/slider flex flex-col gap-1">
+    <div className={`group/slider flex flex-col gap-1 ${disabled ? 'opacity-50 pointer-events-none' : ''}`}>
       <div className="flex h-5 items-center justify-between gap-2 text-control">
         <span className="truncate text-default">{label}</span>
         <div className="flex shrink-0 items-center gap-1.5">
           {showReset && (
             <button
               type="button"
+              disabled={disabled}
               onClick={() => onChange(defaultValue!)}
               aria-label={`Reset ${label} to default`}
               title={`Reset ${label}`}
@@ -75,7 +80,7 @@ export default function ParameterSlider({
               reset
             </button>
           )}
-          {editing ? (
+          {editing && !disabled ? (
             <input
               ref={inputRef}
               type="number"
@@ -100,16 +105,19 @@ export default function ParameterSlider({
           ) : (
             <button
               type="button"
-              onDoubleClick={() => setEditing(true)}
+              disabled={disabled}
+              onDoubleClick={() => !disabled && setEditing(true)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+                if (!disabled && e.key === 'Enter') {
                   e.preventDefault();
                   setEditing(true);
                 }
               }}
-              title="Double-click to type a number"
+              title={disabled ? 'Locked' : 'Double-click to type a number'}
               aria-label={`Edit numeric value (${format(value)})`}
-              className="h-5 min-w-10 px-1 text-right tabular-nums text-highlight hover:bg-active"
+              className={`h-5 min-w-10 px-1 text-right tabular-nums ${
+                disabled ? 'text-dim cursor-not-allowed' : 'text-highlight hover:bg-active'
+              }`}
             >
               {format(value)}
             </button>
@@ -118,6 +126,7 @@ export default function ParameterSlider({
       </div>
       <input
         type="range"
+        disabled={disabled}
         min={min}
         max={max}
         step={step}
@@ -126,7 +135,7 @@ export default function ParameterSlider({
         aria-label={label}
         aria-valuetext={format(value)}
         data-slider="true"
-        className="w-full cursor-ew-resize bg-transparent"
+        className={`w-full bg-transparent ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-ew-resize'}`}
         style={
           {
             '--slider-fill': `${pct}%`,

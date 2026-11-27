@@ -8,6 +8,7 @@ import { RETRO_PALETTE_LIST } from '../../store/palettes';
 
 export interface EffectInspectorProps {
   onParamChange?: (key: string, value: any) => void;
+  disabled?: boolean;
 }
 
 function formatParamLabel(key: string): string {
@@ -18,7 +19,7 @@ function formatParamLabel(key: string): string {
  * Schema-driven parameter inspector for the selected effect pass.
  * Uses ParameterSlider for double-click numeric entry and per-control reset.
  */
-export default function EffectInspector({ onParamChange }: EffectInspectorProps) {
+export default function EffectInspector({ onParamChange, disabled = false }: EffectInspectorProps) {
   const activeStack = useStudioStore((s) => s.activeStack);
   const selectedPassId = useStudioStore((s) => s.selectedPassId);
   const setEffectIntensity = useStudioStore((s) => s.setEffectIntensity);
@@ -71,6 +72,7 @@ export default function EffectInspector({ onParamChange }: EffectInspectorProps)
           min={0.0}
           max={1.0}
           step={0.01}
+          disabled={disabled}
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(val) => {
             setEffectIntensity(selectedPass.instanceId, val);
@@ -80,13 +82,14 @@ export default function EffectInspector({ onParamChange }: EffectInspectorProps)
         <label className="flex h-7 items-center justify-between text-control text-default">
           <span>blend mode</span>
           <select
+            disabled={disabled}
             value={selectedPass.blendMode}
             onChange={(e) => {
               const mode = e.target.value as BlendMode;
               setEffectBlendMode(selectedPass.instanceId, mode);
               if (onParamChange) onParamChange('blendMode', mode);
             }}
-            className="h-7 border border-hairline bg-raised px-2 text-control text-highlight hover:bg-active"
+            className="h-7 border border-hairline bg-raised px-2 text-control text-highlight hover:bg-active disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <option value="normal">normal</option>
             <option value="multiply">multiply</option>
@@ -126,6 +129,7 @@ export default function EffectInspector({ onParamChange }: EffectInspectorProps)
                   max={max}
                   step={step}
                   isInt={schema.type === 'int'}
+                  disabled={disabled}
                   format={formatVal}
                   onChange={(val) => {
                     const parsed = schema.type === 'int' ? Math.round(val) : val;
@@ -144,14 +148,18 @@ export default function EffectInspector({ onParamChange }: EffectInspectorProps)
                   <button
                     type="button"
                     role="switch"
+                    disabled={disabled}
                     aria-checked={isChecked}
                     aria-label={formatParamLabel(key)}
                     onClick={() => {
+                      if (disabled) return;
                       const nextVal = !isChecked;
                       updatePassParam(selectedPass.instanceId, key, nextVal);
                       if (onParamChange) onParamChange(key, nextVal);
                     }}
                     className={`flex h-5 w-9 items-center border border-hairline px-0.5 transition-colors ${
+                      disabled ? 'opacity-50 cursor-not-allowed' : ''
+                    } ${
                       isChecked ? 'bg-active text-highlight' : 'bg-base text-dim'
                     }`}
                   >
@@ -170,12 +178,13 @@ export default function EffectInspector({ onParamChange }: EffectInspectorProps)
                 <label key={key} className="flex h-7 items-center justify-between text-control text-default">
                   <span>{formatParamLabel(key)}</span>
                   <select
+                    disabled={disabled}
                     value={String(currentValue)}
                     onChange={(e) => {
                       updatePassParam(selectedPass.instanceId, key, e.target.value);
                       if (onParamChange) onParamChange(key, e.target.value);
                     }}
-                    className="h-7 border border-hairline bg-raised px-2 text-control text-highlight hover:bg-active"
+                    className="h-7 border border-hairline bg-raised px-2 text-control text-highlight hover:bg-active disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {schema.options?.map((opt) => (
                       <option key={opt} value={opt}>
