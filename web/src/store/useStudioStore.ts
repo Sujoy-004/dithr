@@ -20,6 +20,17 @@ import type {
   ThreeDPrimitiveType,
   ThreeDState,
 } from '../types/studio';
+import type {
+  WorkspaceLayer,
+  WorkspaceProjectState_v1,
+  WorkspaceTimelineState,
+} from '../types/workspace';
+import {
+  createHistorySlice,
+  type HistorySlice,
+  MAX_HISTORY_DEPTH,
+} from './historySlice';
+export { MAX_HISTORY_DEPTH };
 import type { QualityTier, GpuCapabilities } from '../engine/capabilities';
 import { getEffectDefinition } from '../engine/registry';
 import {
@@ -75,7 +86,17 @@ type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
 };
 
-interface StudioState extends MediaState {
+interface StudioState extends MediaState, HistorySlice {
+  // Multi-layer composition state (D-05, D-22)
+  layers: WorkspaceLayer[];
+  activeLayerId: string | null;
+  setLayers: (layers: WorkspaceLayer[]) => void;
+  setActiveLayerId: (id: string | null) => void;
+
+  // Timeline animation state (D-09, D-10, D-22)
+  timeline: WorkspaceTimelineState;
+  setTimeline: (timeline: Partial<WorkspaceTimelineState>) => void;
+
   // Viewport HUD (STUDIO-03)
   zoom: number;
   pan: Pan;
@@ -489,6 +510,102 @@ function readImageDimensions(url: string): Promise<Dimensions> {
 }
 
 export const useStudioStore = create<StudioState>()((set, get) => ({
+  // History Slice & Project Serialization (D-01, D-02, D-22)
+  ...createHistorySlice(set, get),
+
+  // Multi-layer composition state (D-05, D-22)
+  layers: [],
+  activeLayerId: null,
+  setLayers: (layers) => set({ layers }),
+  setActiveLayerId: (activeLayerId) => set({ activeLayerId }),
+
+  // Timeline animation state (D-09, D-10, D-22)
+  timeline: {
+    currentTimeMs: 0,
+    durationMs: 5000,
+    fps: 60,
+    isLooping: true,
+    tracks: [],
+  },
+  setTimeline: (patch) => set((s) => ({ timeline: { ...s.timeline, ...patch } })),
+
+  getCurrentWorkspaceState: () => {
+    const s = get();
+    const defaultLayer: WorkspaceLayer = {
+      id: 'layer-base',
+      name: s.mediaName || 'Base Layer',
+      mediaId: null,
+      mediaType: s.mediaType,
+      mediaName: s.mediaName,
+      transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 },
+      opacity: 1,
+      blendMode: 'normal',
+      visible: true,
+      locked: false,
+      stack: s.activeStack || [],
+    };
+
+    const layers: WorkspaceLayer[] =
+      s.layers && s.layers.length > 0
+        ? s.layers.map((l, i) => (i === 0 && (!l.stack || l.stack.length === 0) ? { ...l, stack: s.activeStack } : l))
+        : [defaultLayer];
+
+    return {
+      version: 1,
+      timestamp: Date.now(),
+      name: 'Untitled Project',
+      layers,
+      activeLayerId: s.activeLayerId || layers[0]?.id || null,
+      tone: s.tone,
+      processing: s.processing,
+      postProcessing: s.postProcessing,
+      ascii: s.ascii,
+      timeline: s.timeline || {
+        currentTimeMs: (s.playbackTime || 0) * 1000,
+        durationMs: (s.duration || 5) * 1000,
+        fps: 60,
+        isLooping: true,
+        tracks: [],
+      },
+      viewSettings: {
+        zoom: s.zoom,
+        pan: s.pan,
+        splitCompareActive: false,
+        splitPosition: 0.5,
+        theme: s.studioTheme,
+        themeMode: s.theme,
+      },
+    };
+  },
+
+  restoreWorkspaceState: (snapshot: WorkspaceProjectState_v1) => {
+    const activeLayer = snapshot.layers.find((l) => l.id === snapshot.activeLayerId) || snapshot.layers[0];
+    const stack = activeLayer ? activeLayer.stack : (snapshot.layers[0]?.stack ?? []);
+
+    activePipeline?.syncStack(stack, get().activeTier);
+    activePipeline?.updateTone(snapshot.tone);
+    activePipeline?.updateProcessing(snapshot.processing);
+    activePipeline?.updatePostProcessing(snapshot.postProcessing);
+    activePipeline?.updateAscii(snapshot.ascii);
+
+    set({
+      layers: snapshot.layers,
+      activeLayerId: snapshot.activeLayerId,
+      activeStack: stack,
+      selectedPassId: stack[0]?.instanceId ?? null,
+      effect: stack[0] ? toUiEffectMode(stack[0].effectId) : null,
+      tone: snapshot.tone,
+      processing: snapshot.processing,
+      postProcessing: snapshot.postProcessing,
+      ascii: snapshot.ascii,
+      timeline: snapshot.timeline,
+      zoom: snapshot.viewSettings.zoom,
+      pan: snapshot.viewSettings.pan,
+      studioTheme: snapshot.viewSettings.theme,
+      theme: snapshot.viewSettings.themeMode,
+    });
+  },
+
   mediaType: null,
   mediaUrl: null,
   mediaName: null,
@@ -524,6 +641,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   setSelectedPassId: (selectedPassId) => set({ selectedPassId }),
 
   addEffect: (effectId, initialParams) => {
+    get().commitDiscreteAction();
     const canonicalId = canonicalizeEffectId(effectId);
     const def = getEffectDefinition(canonicalId);
     const params: Record<string, any> = {};
@@ -556,6 +674,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     const state = get();
     const index = state.activeStack.findIndex((p) => p.instanceId === instanceId);
     if (index === -1) return;
+    get().commitDiscreteAction();
     const next = state.activeStack.filter((p) => p.instanceId !== instanceId);
     let nextSelectedId = state.selectedPassId;
     if (state.selectedPassId === instanceId) {
@@ -582,6 +701,8 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   },
 
   clearStack: () => {
+    if (get().activeStack.length === 0) return;
+    get().commitDiscreteAction();
     activePipeline?.syncStack([], get().activeTier);
     set({
       activeStack: [],
@@ -603,6 +724,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     }
     const item = state.activeStack[fromIndex];
     if (!item) return;
+    get().commitDiscreteAction();
     const next = state.activeStack.toSpliced(fromIndex, 1).toSpliced(toIndex, 0, item);
     activePipeline?.syncStack(next, state.activeTier);
     set({ activeStack: next });
@@ -610,6 +732,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   toggleEffect: (instanceId) => {
     const state = get();
+    get().commitDiscreteAction();
     const next = state.activeStack.map((p) =>
       p.instanceId === instanceId ? { ...p, enabled: !p.enabled } : p
     );
@@ -621,6 +744,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     const state = get();
     const index = state.activeStack.findIndex((p) => p.instanceId === instanceId);
     if (index === -1) return;
+    get().commitDiscreteAction();
     const original = state.activeStack[index];
     const clone: ActiveEffectPass = structuredClone(original);
     clone.instanceId = generateInstanceId(original.effectId);
@@ -633,6 +757,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   },
 
   setEffectIntensity: (instanceId, intensity) => {
+    get().startContinuousAction();
     const clamped = Math.max(0, Math.min(1, intensity));
     const next = get().activeStack.map((p) =>
       p.instanceId === instanceId ? { ...p, intensity: clamped } : p
@@ -643,6 +768,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   setEffectBlendMode: (instanceId, mode) => {
     const state = get();
+    get().commitDiscreteAction();
     const next = state.activeStack.map((p) =>
       p.instanceId === instanceId ? { ...p, blendMode: mode } : p
     );
@@ -651,6 +777,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   },
 
   updatePassParam: (instanceId, paramKey, value) => {
+    get().startContinuousAction();
     let bundledUpdates: Record<string, any> | null = null;
     const next = get().activeStack.map((p) => {
       if (p.instanceId !== instanceId) return p;
@@ -684,6 +811,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   },
 
   setSingleEffectFastPath: (effectId) => {
+    get().commitDiscreteAction();
     const canonicalId = canonicalizeEffectId(effectId);
     const def = getEffectDefinition(canonicalId);
     const params: Record<string, any> = {};
@@ -711,6 +839,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   effectParams: DEFAULT_EFFECT_PARAMS,
   updateEffectParam: (keyOrInstanceId: any, valueOrParamKey: any, maybeValue?: any) => {
+    get().startContinuousAction();
     if (maybeValue !== undefined) {
       get().updatePassParam(keyOrInstanceId, valueOrParamKey, maybeValue);
     } else {
@@ -724,28 +853,33 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   tone: DEFAULT_TONE,
   updateTone: (patch) => {
+    get().startContinuousAction();
     const nextTone = { ...get().tone, ...patch };
     activePipeline?.updateTone(nextTone);
     set({ tone: nextTone });
   },
   resetTone: () => {
+    get().commitDiscreteAction();
     activePipeline?.updateTone(DEFAULT_TONE);
     set({ tone: DEFAULT_TONE });
   },
 
   processing: DEFAULT_PROCESSING,
   updateProcessing: (patch) => {
+    get().startContinuousAction();
     const next = { ...get().processing, ...patch };
     activePipeline?.updateProcessing(next);
     set({ processing: next });
   },
   resetProcessing: () => {
+    get().commitDiscreteAction();
     activePipeline?.updateProcessing(DEFAULT_PROCESSING);
     set({ processing: DEFAULT_PROCESSING });
   },
 
   postProcessing: DEFAULT_POST_PROCESSING,
   updatePostProcessing: (patch) => {
+    get().startContinuousAction();
     const current = get().postProcessing;
     const next: PostProcessingSettings = {
       bloom: { ...current.bloom, ...(patch.bloom ?? {}) },
@@ -760,12 +894,14 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     set({ postProcessing: next });
   },
   resetPostProcessing: () => {
+    get().commitDiscreteAction();
     activePipeline?.updatePostProcessing(DEFAULT_POST_PROCESSING);
     set({ postProcessing: structuredClone(DEFAULT_POST_PROCESSING) });
   },
 
   ascii: DEFAULT_ASCII,
   updateAscii: (patch) => {
+    get().startContinuousAction();
     const nextAscii = { ...get().ascii, ...patch };
     activePipeline?.updateAscii(nextAscii);
     set({ ascii: nextAscii });
@@ -777,6 +913,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   applyBuiltInPreset: (id) => {
     const preset = BUILTIN_STUDIO_PRESETS.find((item) => item.id === id);
     if (!preset) return;
+    get().commitDiscreteAction();
     const stack = materializeStack(preset.stack);
     activePipeline?.syncStack(stack, get().activeTier);
     activePipeline?.updateTone(preset.tone);
@@ -799,6 +936,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   applyCustomPreset: (id) => {
     const preset = get().customPresets.find((item) => item.id === id);
     if (!preset) return;
+    get().commitDiscreteAction();
     const stack = materializeStack(preset.stack);
     activePipeline?.syncStack(stack, get().activeTier);
     activePipeline?.updateTone(preset.tone);
