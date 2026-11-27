@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three/webgpu';
 import { uniform, vec2, vec4, float } from 'three/tsl';
 import {
@@ -7,6 +7,13 @@ import {
   transformUvCpu,
   compositeLayerCpu,
 } from '../engine/compositing/blendModes';
+import {
+  LayerCompositor,
+  TIER_MAX_LAYERS,
+} from '../engine/compositing/LayerCompositor';
+import { PassPool } from '../engine/graph/PassPool';
+import type { WorkspaceLayer } from '../types/workspace';
+import { StudioPipeline } from '../engine/Pipeline';
 
 describe('Layer Compositing & Linear Blend Modes (Task 1: D-06, T-03-04, WORK-03)', () => {
   describe('Linear Light Blend Mode Mathematics (D-06)', () => {
@@ -212,6 +219,139 @@ describe('Layer Compositing & Linear Blend Modes (Task 1: D-06, T-03-04, WORK-03
         mat.dispose();
       }
       dummyTex.dispose();
+    });
+  });
+
+  describe('LayerCompositor & PassPool Ping-Pong Pipeline (Task 2: D-06, D-19, D-20, T-03-03)', () => {
+    function makeTestLayer(
+      id: string,
+      name: string,
+      overrides: Partial<WorkspaceLayer> = {}
+    ): WorkspaceLayer {
+      return {
+        id,
+        name,
+        mediaId: null,
+        mediaType: 'image',
+        mediaName: `${name}.png`,
+        transform: {
+          position: { x: 0, y: 0 },
+          scale: { x: 1, y: 1 },
+          rotation: 0,
+        },
+        opacity: 1.0,
+        blendMode: 'normal',
+        visible: true,
+        locked: false,
+        stack: [],
+        ...overrides,
+      };
+    }
+
+    it('enforces tier budgets and emits non-blocking warning when limits exceeded (D-20, T-03-03)', () => {
+      const passPool = new PassPool();
+      const warningSpy = vi.fn();
+      const compositor = new LayerCompositor({
+        passPool,
+        onBudgetWarning: warningSpy,
+      });
+
+      const fourLayers = [
+        makeTestLayer('l1', 'Layer 1'),
+        makeTestLayer('l2', 'Layer 2'),
+        makeTestLayer('l3', 'Layer 3'),
+        makeTestLayer('l4', 'Layer 4'),
+      ];
+
+      // Low tier: limit 3
+      compositor.syncLayers(fourLayers, 'low');
+      const evalLow = compositor.evaluateLayerBudget('low');
+      expect(evalLow.exceeded).toBe(true);
+      expect(evalLow.allowedLayers.length).toBe(3);
+      expect(evalLow.allowedLayers.map((l) => l.id)).toEqual(['l1', 'l2', 'l3']);
+      expect(warningSpy).toHaveBeenCalled();
+
+      // Medium tier: limit 6 (4 layers fits within budget)
+      const evalMed = compositor.evaluateLayerBudget('medium');
+      expect(evalMed.exceeded).toBe(false);
+      expect(evalMed.allowedLayers.length).toBe(4);
+
+      // High tier: limit 16
+      const evalHigh = compositor.evaluateLayerBudget('high');
+      expect(evalHigh.exceeded).toBe(false);
+      expect(evalHigh.allowedLayers.length).toBe(4);
+
+      compositor.dispose();
+      passPool.disposeAll();
+    });
+
+    it('manages layer transforms and in-place uniform updates', () => {
+      const passPool = new PassPool();
+      const compositor = new LayerCompositor({ passPool });
+
+      const l1 = makeTestLayer('l1', 'Layer 1');
+      compositor.syncLayers([l1]);
+
+      compositor.updateLayerTransform('l1', {
+        position: { x: 0.1, y: 0.2 },
+        scale: { x: 1.5, y: 1.5 },
+        rotation: 0.5,
+      });
+      const updated = compositor.getLayers().find((l) => l.id === 'l1');
+      expect(updated?.transform.position).toEqual({ x: 0.1, y: 0.2 });
+      expect(updated?.transform.scale).toEqual({ x: 1.5, y: 1.5 });
+      expect(updated?.transform.rotation).toBe(0.5);
+
+      compositor.updateLayerOpacity('l1', 0.65);
+      expect(compositor.getLayers().find((l) => l.id === 'l1')?.opacity).toBe(0.65);
+
+      compositor.updateLayerBlendMode('l1', 'screen');
+      expect(compositor.getLayers().find((l) => l.id === 'l1')?.blendMode).toBe('screen');
+
+      compositor.dispose();
+      passPool.disposeAll();
+    });
+
+    it('recycles intermediate targets and releases VRAM on dispose (D-19)', () => {
+      const passPool = new PassPool();
+      const compositor = new LayerCompositor({ passPool });
+
+      const layers = [
+        makeTestLayer('bg', 'Background'),
+        makeTestLayer('fg', 'Foreground', { blendMode: 'multiply', opacity: 0.8 }),
+      ];
+      compositor.syncLayers(layers);
+      expect(compositor.hasMultipleLayers()).toBe(true);
+      expect(compositor.getLayerCount()).toBe(2);
+
+      // Disposing one layer
+      compositor.disposeLayer('fg');
+      expect(compositor.getLayers().find((l) => l.id === 'fg')).toBeDefined();
+
+      compositor.dispose();
+      expect(passPool.getInUseCount()).toBe(0);
+      passPool.disposeAll();
+    });
+
+    it('integrates cleanly into StudioPipeline maintaining single-stack fallback', () => {
+      const canvas = document.createElement('canvas');
+      const pipeline = new StudioPipeline({ canvas });
+
+      expect(pipeline.getLayerCompositor()).toBeDefined();
+
+      // Single layer or 0 layers: hasMultipleLayers() is false -> single-stack fallback
+      expect(pipeline.getLayerCompositor().hasMultipleLayers()).toBe(false);
+
+      const l1 = makeTestLayer('l1', 'Single Layer');
+      pipeline.syncLayers([l1]);
+      expect(pipeline.getLayerCompositor().hasMultipleLayers()).toBe(false);
+
+      // Two layers: hasMultipleLayers() becomes true
+      const l2 = makeTestLayer('l2', 'Second Layer');
+      pipeline.syncLayers([l1, l2]);
+      expect(pipeline.getLayerCompositor().hasMultipleLayers()).toBe(true);
+
+      pipeline.dispose();
     });
   });
 });

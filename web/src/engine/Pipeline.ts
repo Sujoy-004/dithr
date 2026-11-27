@@ -13,6 +13,8 @@ import {
   computeTopologyHash,
   type CompiledPipeline,
 } from './graph/GraphCompiler';
+import { LayerCompositor } from './compositing/LayerCompositor';
+import type { WorkspaceLayer } from '../types/workspace';
 import { evaluateTierBudget, type QualityTier } from './capabilities';
 import { getEffectDefinition } from './registry/index';
 import type {
@@ -101,6 +103,7 @@ export class StudioPipeline {
   private textureAtlas: TextureAtlas;
   private passPool: PassPool;
   private graphCompiler: GraphCompiler;
+  private layerCompositor: LayerCompositor;
 
   // Scene & Display Mesh
   private scene: THREE.Scene;
@@ -148,6 +151,12 @@ export class StudioPipeline {
     this.textureAtlas = new TextureAtlas();
     this.passPool = new PassPool();
     this.graphCompiler = new GraphCompiler();
+    this.layerCompositor = new LayerCompositor({
+      passPool: this.passPool,
+      graphCompiler: this.graphCompiler,
+      textureAtlas: this.textureAtlas,
+      onBudgetWarning: (msg) => console.warn('[StudioPipeline]', msg),
+    });
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -434,6 +443,7 @@ export class StudioPipeline {
       ? postProcessTopology(settings)
       : '';
     if (nextTopology !== previousTopology) {
+      this.layerCompositor.invalidatePostMaterial();
       this.syncStack(this.currentStack, this.currentTier);
     }
   }
@@ -471,6 +481,22 @@ export class StudioPipeline {
   render(timeSeconds: number = 0): void {
     if (this.isDisposed || !this.renderer) return;
     this.timeUniform.value = timeSeconds;
+
+    if (this.layerCompositor.hasMultipleLayers()) {
+      this.layerCompositor.render({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.camera,
+        displayMesh: this.displayMesh,
+        width: this.width,
+        height: this.height,
+        timeSeconds,
+        postProcess: isPostProcessingActive(this.postSettings)
+          ? { settings: this.postSettings, uniforms: this.postUniforms }
+          : undefined,
+      });
+      return;
+    }
 
     if (this.sourceTexture instanceof THREE.VideoTexture) {
       const vid = this.sourceTexture.image as HTMLVideoElement | undefined;
@@ -573,12 +599,33 @@ export class StudioPipeline {
     return this.uniformsMap;
   }
 
+  getLayerCompositor(): LayerCompositor {
+    return this.layerCompositor;
+  }
+
+  syncLayers(layers: WorkspaceLayer[], tier: QualityTier = this.currentTier): void {
+    this.currentTier = tier;
+    this.layerCompositor.syncLayers(layers, tier);
+    if (layers.length === 1 && layers[0]) {
+      this.syncStack(layers[0].stack, tier);
+    }
+  }
+
+  setLayerSourceTexture(layerId: string, tex: THREE.Texture): void {
+    this.layerCompositor.setLayerSourceTexture(layerId, tex);
+  }
+
+  disposeLayer(layerId: string): void {
+    this.layerCompositor.disposeLayer(layerId);
+  }
+
   dispose(): void {
     this.isDisposed = true;
     if (this.unbindContextListeners) {
       this.unbindContextListeners();
       this.unbindContextListeners = null;
     }
+    this.layerCompositor.dispose();
     this.disposePipelineCache();
     this.passPool.disposeAll();
     this.textureAtlas.dispose();
