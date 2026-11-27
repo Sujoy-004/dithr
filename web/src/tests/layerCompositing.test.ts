@@ -1,0 +1,217 @@
+import { describe, it, expect } from 'vitest';
+import * as THREE from 'three/webgpu';
+import { uniform, vec2, vec4, float } from 'three/tsl';
+import {
+  buildLayerCompositeNode,
+  computeLinearBlendCpu,
+  transformUvCpu,
+  compositeLayerCpu,
+} from '../engine/compositing/blendModes';
+
+describe('Layer Compositing & Linear Blend Modes (Task 1: D-06, T-03-04, WORK-03)', () => {
+  describe('Linear Light Blend Mode Mathematics (D-06)', () => {
+    const black: [number, number, number] = [0.0, 0.0, 0.0];
+    const white: [number, number, number] = [1.0, 1.0, 1.0];
+    const midGray: [number, number, number] = [0.5, 0.5, 0.5];
+    const red: [number, number, number] = [1.0, 0.0, 0.0];
+    const blue: [number, number, number] = [0.0, 0.0, 1.0];
+
+    it('evaluates normal blend mode to layer color', () => {
+      expect(computeLinearBlendCpu(black, red, 'normal')).toEqual([1.0, 0.0, 0.0]);
+      expect(computeLinearBlendCpu(midGray, white, 'normal')).toEqual([1.0, 1.0, 1.0]);
+    });
+
+    it('evaluates multiply blend mode to C_base * C_layer', () => {
+      // White multiplied by any color preserves the color
+      expect(computeLinearBlendCpu(white, midGray, 'multiply')).toEqual([0.5, 0.5, 0.5]);
+      // Black multiplied by any color produces black
+      expect(computeLinearBlendCpu(black, red, 'multiply')).toEqual([0.0, 0.0, 0.0]);
+      // Gray * Gray = 0.25
+      expect(computeLinearBlendCpu(midGray, midGray, 'multiply')).toEqual([0.25, 0.25, 0.25]);
+      // Orthogonal primaries multiply to black
+      expect(computeLinearBlendCpu(red, blue, 'multiply')).toEqual([0.0, 0.0, 0.0]);
+    });
+
+    it('evaluates screen blend mode to 1 - (1 - C_base) * (1 - C_layer)', () => {
+      // Black screened with any color produces the color
+      expect(computeLinearBlendCpu(black, red, 'screen')).toEqual([1.0, 0.0, 0.0]);
+      // White screened with any color produces white
+      expect(computeLinearBlendCpu(white, midGray, 'screen')).toEqual([1.0, 1.0, 1.0]);
+      // 0.5 screened with 0.5 = 1 - 0.5 * 0.5 = 0.75
+      expect(computeLinearBlendCpu(midGray, midGray, 'screen')).toEqual([0.75, 0.75, 0.75]);
+      // Red screened with Blue = [1.0, 0.0, 1.0] (Magenta)
+      expect(computeLinearBlendCpu(red, blue, 'screen')).toEqual([1.0, 0.0, 1.0]);
+    });
+
+    it('evaluates add blend mode to min(1.0, C_base + C_layer)', () => {
+      // 0.5 + 0.5 = 1.0
+      expect(computeLinearBlendCpu(midGray, midGray, 'add')).toEqual([1.0, 1.0, 1.0]);
+      // Red + Blue = Magenta [1.0, 0.0, 1.0]
+      expect(computeLinearBlendCpu(red, blue, 'add')).toEqual([1.0, 0.0, 1.0]);
+      // Clamps to 1.0 when sum exceeds 1.0
+      expect(computeLinearBlendCpu(white, midGray, 'add')).toEqual([1.0, 1.0, 1.0]);
+    });
+  });
+
+  describe('2D Inverse Affine UV Transform with Center Pivot (0.5, 0.5)', () => {
+    it('preserves center pivot coordinate (0.5, 0.5) under identity transform', () => {
+      const res = transformUvCpu(
+        { x: 0.5, y: 0.5 },
+        { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 }
+      );
+      expect(res.x).toBeCloseTo(0.5, 6);
+      expect(res.y).toBeCloseTo(0.5, 6);
+      expect(res.inBounds).toBe(true);
+    });
+
+    it('correctly inverts position offset around center pivot', () => {
+      // Layer moved by (+0.2, -0.1). Screen coordinate (0.7, 0.4) should map to layer center (0.5, 0.5).
+      const res = transformUvCpu(
+        { x: 0.7, y: 0.4 },
+        { position: { x: 0.2, y: -0.1 }, scale: { x: 1, y: 1 }, rotation: 0 }
+      );
+      expect(res.x).toBeCloseTo(0.5, 6);
+      expect(res.y).toBeCloseTo(0.5, 6);
+      expect(res.inBounds).toBe(true);
+    });
+
+    it('correctly inverts scale around center pivot', () => {
+      // 2x scale: layer is twice as large. Screen coordinate (1.0, 1.0) maps to (0.75, 0.75).
+      const res = transformUvCpu(
+        { x: 1.0, y: 1.0 },
+        { position: { x: 0, y: 0 }, scale: { x: 2, y: 2 }, rotation: 0 }
+      );
+      expect(res.x).toBeCloseTo(0.75, 6);
+      expect(res.y).toBeCloseTo(0.75, 6);
+      expect(res.inBounds).toBe(true);
+    });
+
+    it('enforces non-zero scale divisor clamping to prevent division by zero (T-03-04)', () => {
+      const resZero = transformUvCpu(
+        { x: 0.6, y: 0.6 },
+        { position: { x: 0, y: 0 }, scale: { x: 0, y: 0 }, rotation: 0 }
+      );
+      expect(Number.isFinite(resZero.x)).toBe(true);
+      expect(Number.isFinite(resZero.y)).toBe(true);
+      // Because scale is clamped to 0.0001, (0.6 - 0.5) / 0.0001 + 0.5 = 1000.5 (out of bounds)
+      expect(resZero.inBounds).toBe(false);
+    });
+
+    it('correctly inverts rotation around center pivot', () => {
+      // 90 degrees (pi/2) rotation
+      const piOver2 = Math.PI / 2;
+      const resCenter = transformUvCpu(
+        { x: 0.5, y: 0.5 },
+        { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: piOver2 }
+      );
+      expect(resCenter.x).toBeCloseTo(0.5, 6);
+      expect(resCenter.y).toBeCloseTo(0.5, 6);
+
+      // (0.5, 1.0) is +0.5 along Y. After rotating by -pi/2, it becomes +0.5 along X -> (1.0, 0.5)
+      const resRotated = transformUvCpu(
+        { x: 0.5, y: 1.0 },
+        { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: piOver2 }
+      );
+      expect(resRotated.x).toBeCloseTo(1.0, 6);
+      expect(resRotated.y).toBeCloseTo(0.5, 6);
+    });
+
+    it('detects out-of-bounds UV coordinates and sets inBounds to false', () => {
+      const outLeft = transformUvCpu(
+        { x: 0.1, y: 0.5 },
+        { position: { x: 0.8, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 }
+      );
+      expect(outLeft.inBounds).toBe(false);
+
+      const outRight = transformUvCpu(
+        { x: 0.9, y: 0.5 },
+        { position: { x: -0.6, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 }
+      );
+      expect(outRight.inBounds).toBe(false);
+    });
+  });
+
+  describe('Full Layer Compositing & Opacity Attenuation', () => {
+    it('returns unmodified base color when out of bounds', () => {
+      const base: [number, number, number, number] = [0.2, 0.3, 0.4, 1.0];
+      const layer: [number, number, number, number] = [1.0, 0.0, 0.0, 1.0];
+      const res = compositeLayerCpu(base, layer, 1.0, 'normal', false);
+      expect(res).toEqual([0.2, 0.3, 0.4, 1.0]);
+    });
+
+    it('replaces base color at 1.0 opacity in normal blend mode inside bounds', () => {
+      const base: [number, number, number, number] = [0.2, 0.3, 0.4, 1.0];
+      const layer: [number, number, number, number] = [1.0, 0.0, 0.0, 1.0];
+      const res = compositeLayerCpu(base, layer, 1.0, 'normal', true);
+      expect(res).toEqual([1.0, 0.0, 0.0, 1.0]);
+    });
+
+    it('leaves base color unmodified when layer opacity is 0.0', () => {
+      const base: [number, number, number, number] = [0.2, 0.3, 0.4, 1.0];
+      const layer: [number, number, number, number] = [1.0, 0.0, 0.0, 1.0];
+      const res = compositeLayerCpu(base, layer, 0.0, 'normal', true);
+      expect(res).toEqual([0.2, 0.3, 0.4, 1.0]);
+    });
+
+    it('smoothly interpolates at 0.5 opacity', () => {
+      const base: [number, number, number, number] = [0.0, 0.0, 0.0, 1.0];
+      const layer: [number, number, number, number] = [1.0, 1.0, 1.0, 1.0];
+      const res = compositeLayerCpu(base, layer, 0.5, 'normal', true);
+      expect(res[0]).toBeCloseTo(0.5, 5);
+      expect(res[1]).toBeCloseTo(0.5, 5);
+      expect(res[2]).toBeCloseTo(0.5, 5);
+      expect(res[3]).toBeCloseTo(1.0, 5);
+    });
+
+    it('accounts for layer texture alpha transparency', () => {
+      const base: [number, number, number, number] = [0.0, 0.0, 0.0, 1.0];
+      const layerSemiTransparent: [number, number, number, number] = [1.0, 1.0, 1.0, 0.5];
+      // opacity 0.5 * layer alpha 0.5 = 0.25 effective alpha
+      const res = compositeLayerCpu(base, layerSemiTransparent, 0.5, 'normal', true);
+      expect(res[0]).toBeCloseTo(0.25, 5);
+      expect(res[1]).toBeCloseTo(0.25, 5);
+      expect(res[2]).toBeCloseTo(0.25, 5);
+      expect(res[3]).toBeCloseTo(1.0, 5);
+    });
+  });
+
+  describe('TSL Node Material Compilation', () => {
+    it('constructs valid TSL composite nodes for all four blend modes', () => {
+      const dummyTex = new THREE.Texture();
+      const baseNode = vec4(0.2, 0.3, 0.4, 1.0);
+      const layerTexNode = {
+        sample: (_uv: any) => vec4(1.0, 0.0, 0.0, 1.0),
+      };
+      const transform = {
+        position: uniform(vec2(0, 0)),
+        scale: uniform(vec2(1, 1)),
+        rotation: uniform(float(0)),
+      };
+      const opacity = uniform(float(1.0));
+
+      const blendModes: Array<'normal' | 'multiply' | 'screen' | 'add'> = [
+        'normal',
+        'multiply',
+        'screen',
+        'add',
+      ];
+
+      for (const mode of blendModes) {
+        const compositeNode = buildLayerCompositeNode(
+          baseNode,
+          layerTexNode,
+          transform,
+          opacity,
+          mode
+        );
+        expect(compositeNode).toBeDefined();
+
+        const mat = new THREE.MeshBasicNodeMaterial();
+        mat.colorNode = compositeNode;
+        expect(mat.colorNode).toBeDefined();
+        mat.dispose();
+      }
+      dummyTex.dispose();
+    });
+  });
+});
