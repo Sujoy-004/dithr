@@ -37,6 +37,8 @@ import {
   DEFAULT_LAYER_TRANSFORM,
 } from './layersSlice';
 export { DEFAULT_LAYER_TRANSFORM };
+import { createTimelineSlice, type TimelineSlice } from './timelineSlice';
+import { normalizeKeyframeTracks } from '../types/timeline';
 import type { QualityTier, GpuCapabilities } from '../engine/capabilities';
 import { getEffectDefinition } from '../engine/registry';
 import {
@@ -92,7 +94,7 @@ type DeepPartial<T> = {
   [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K];
 };
 
-interface StudioState extends MediaState, HistorySlice, LayersSlice {
+interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSlice {
   // Timeline animation state (D-09, D-10, D-22)
   timeline: WorkspaceTimelineState;
   setTimeline: (timeline: Partial<WorkspaceTimelineState>) => void;
@@ -516,6 +518,9 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   // Multi-layer composition state (D-05, D-06, WORK-03)
   ...createLayersSlice(set, get),
 
+  // Keyframe timeline transport & tracks (D-09, D-10, WORK-04)
+  ...createTimelineSlice(set, get),
+
   syncPipelineLayers: () => {
     const s = get();
     activePipeline?.syncLayers(s.layers, s.activeTier);
@@ -599,6 +604,9 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     activePipeline?.updatePostProcessing(snapshot.postProcessing);
     activePipeline?.updateAscii(snapshot.ascii);
 
+    // Coerce persisted tracks into the full timeline shape (D-22 backward compatibility).
+    const restoredTracks = normalizeKeyframeTracks(snapshot.timeline?.tracks);
+
     set({
       layers: snapshot.layers,
       activeLayerId: snapshot.activeLayerId,
@@ -609,7 +617,10 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       processing: snapshot.processing,
       postProcessing: snapshot.postProcessing,
       ascii: snapshot.ascii,
-      timeline: snapshot.timeline,
+      tracks: restoredTracks,
+      selectedKeyframeId: null,
+      timelineIsPlaying: false,
+      timeline: { ...snapshot.timeline, tracks: restoredTracks },
       zoom: snapshot.viewSettings.zoom,
       pan: snapshot.viewSettings.pan,
       studioTheme: snapshot.viewSettings.theme,
