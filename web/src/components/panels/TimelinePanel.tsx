@@ -252,6 +252,7 @@ function TrackLane({
  */
 export default function TimelinePanel() {
   const tracks = useStudioStore((s) => s.tracks);
+  const activeLayerId = useStudioStore((s) => s.activeLayerId);
   const timeline = useStudioStore((s) => s.timeline);
   const selectedKeyframeId = useStudioStore((s) => s.selectedKeyframeId);
   const setCurrentTime = useStudioStore((s) => s.setCurrentTime);
@@ -259,6 +260,12 @@ export default function TimelinePanel() {
   const removeKeyframe = useStudioStore((s) => s.removeKeyframe);
   const removeTrack = useStudioStore((s) => s.removeTrack);
   const recordKeyframe = useStudioStore((s) => s.recordKeyframe);
+
+  // UI-SPEC: show the selected layer's animated properties; tracks with no
+  // layer id (legacy/global) stay visible so a restore never hides them.
+  const visibleTracks = activeLayerId
+    ? tracks.filter((t) => !t.layerId || t.layerId === activeLayerId)
+    : tracks;
 
   const durationMs = timeline?.durationMs && timeline.durationMs > 0 ? timeline.durationMs : 5000;
   const fps = timeline?.fps ?? 60;
@@ -297,7 +304,7 @@ export default function TimelinePanel() {
     <div className="relative flex flex-col" data-testid="timeline-panel">
       <div className="flex">
         <div className="flex w-40 shrink-0 items-center border-r border-hairline/60 px-2 text-[9px] uppercase tracking-[0.14em] text-dim">
-          {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}
+          {visibleTracks.length} {visibleTracks.length === 1 ? 'track' : 'tracks'}
         </div>
         <TimelineRuler
           durationMs={durationMs}
@@ -312,12 +319,12 @@ export default function TimelinePanel() {
           handleRemoveSelected();
         }
       }}>
-        {tracks.length === 0 ? (
+        {visibleTracks.length === 0 ? (
           <div className="flex h-12 items-center justify-center text-[11px] text-dim">
             No animated properties yet — add a keyframe from a parameter slider.
           </div>
         ) : (
-          tracks.map((track) => (
+          visibleTracks.map((track) => (
             <TrackLane
               key={track.id}
               track={track}
