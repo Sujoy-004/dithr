@@ -35,6 +35,7 @@ import {
   MAX_TIMELINE_DURATION_MS,
   MIN_TIMELINE_DURATION_MS,
   advanceTimelineTime,
+  findTrackForProperty,
   snapTimeToFrame,
   stepTimelineTransport,
 } from '../store/timelineSlice';
@@ -731,6 +732,79 @@ describe('Timeline transport, keyframe CRUD, and RAF stepping (Task 3: D-10, D-1
       const removed = store().toggleKeyframeAtPlayhead(created!.id);
       expect(removed).toBeNull();
       expect(store().tracks[0].keyframes).toHaveLength(0);
+    });
+
+    it('findTrackForProperty mirrors the addTrack dedupe key', () => {
+      const { pass, track: created } = addEffectTrack();
+      const descriptor = {
+        layerId: created!.layerId,
+        target: 'effect' as const,
+        targetId: pass.instanceId,
+        paramKey: 'colorSteps',
+      };
+
+      expect(findTrackForProperty(useStudioStore.getState().tracks, descriptor)?.id).toBe(
+        created!.id
+      );
+      expect(
+        findTrackForProperty(useStudioStore.getState().tracks, {
+          ...descriptor,
+          paramKey: 'spread',
+        })
+      ).toBeUndefined();
+      expect(findTrackForProperty([], descriptor)).toBeUndefined();
+    });
+
+    it('toggleKeyframeForProperty lazily creates the track, then toggles at the playhead', () => {
+      const { pass } = addEffectTrack({ paramKey: 'spread' });
+      const store = () => useStudioStore.getState();
+      // Drop the helper's track so the inspector toggle must create it.
+      store().removeTrack(store().tracks[0].id);
+      store().clearHistory();
+
+      const descriptor = {
+        layerId: store().activeLayerId ?? 'layer-1',
+        target: 'effect' as const,
+        targetId: pass.instanceId,
+        paramKey: 'spread',
+      };
+
+      store().setCurrentTime(500);
+      const created = store().toggleKeyframeForProperty(descriptor);
+      expect(created).not.toBeNull();
+      expect(store().tracks).toHaveLength(1);
+      expect(store().tracks[0].keyframes).toHaveLength(1);
+      expect(store().tracks[0].keyframes[0].timeMs).toBe(500);
+      expect(store().undoStack).toHaveLength(2); // addTrack + addKeyframe
+
+      const removed = store().toggleKeyframeForProperty(descriptor);
+      expect(removed).toBeNull();
+      expect(store().tracks[0].keyframes).toHaveLength(0);
+    });
+
+    it('toggleKeyframeForProperty refuses to create a track past the budget', () => {
+      useStudioStore.setState({
+        tracks: Array.from({ length: MAX_TIMELINE_TRACKS }, (_, i) =>
+          createKeyframeTrack({
+            id: `cap-toggle-${i}`,
+            layerId: 'layer-1',
+            target: 'effect',
+            targetId: `fx-${i}`,
+            paramKey: `param-${i}`,
+            keyframes: [],
+          })
+        ),
+      });
+
+      const result = useStudioStore.getState().toggleKeyframeForProperty({
+        layerId: 'layer-1',
+        target: 'effect',
+        targetId: 'fx-overflow',
+        paramKey: 'overflow',
+      });
+
+      expect(result).toBeNull();
+      expect(useStudioStore.getState().tracks).toHaveLength(MAX_TIMELINE_TRACKS);
     });
 
     it('refuses new tracks beyond the 64-track budget (T-03-07)', () => {

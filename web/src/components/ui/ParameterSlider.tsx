@@ -1,4 +1,16 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react';
+import { Diamond } from 'lucide-react';
+
+export interface ParameterKeyframeBinding {
+  /** True when a keyframe track already animates this property. */
+  active: boolean;
+  /** Records or removes a keyframe at the current playhead. */
+  onToggle: () => void;
+  /** Disabled independently of the slider (e.g. a linked scale pair). */
+  disabled?: boolean;
+  /** Extra reason shown on hover when the binding is disabled. */
+  disabledReason?: string;
+}
 
 export interface ParameterSliderProps {
   label: string;
@@ -11,6 +23,8 @@ export interface ParameterSliderProps {
   onChange: (value: number) => void;
   isInt?: boolean;
   disabled?: boolean;
+  /** Optional keyframe toggle rendered beside the numeric readout. */
+  keyframe?: ParameterKeyframeBinding;
 }
 
 /**
@@ -31,6 +45,7 @@ export default function ParameterSlider({
   onChange,
   isInt = false,
   disabled = false,
+  keyframe,
 }: ParameterSliderProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(String(value));
@@ -68,6 +83,32 @@ export default function ParameterSlider({
       <div className="flex h-5 items-center justify-between gap-2 text-control">
         <span className="truncate text-default">{label}</span>
         <div className="flex shrink-0 items-center gap-1.5">
+          {keyframe && (
+            <button
+              type="button"
+              disabled={disabled || keyframe.disabled}
+              onClick={keyframe.onToggle}
+              aria-label={`${keyframe.active ? 'Remove' : 'Add'} keyframe for ${label}`}
+              aria-pressed={keyframe.active}
+              title={
+                keyframe.disabled
+                  ? keyframe.disabledReason ?? 'Keyframing unavailable'
+                  : keyframe.active
+                    ? 'Remove keyframe at playhead'
+                    : 'Add keyframe at playhead'
+              }
+              className={`flex h-4 w-4 items-center justify-center transition-colors ${
+                keyframe.active ? 'text-highlight' : 'text-dim hover:text-highlight'
+              } disabled:cursor-not-allowed disabled:opacity-40`}
+            >
+              <Diamond
+                size={9}
+                strokeWidth={2}
+                className={keyframe.active ? 'fill-current' : undefined}
+                aria-hidden
+              />
+            </button>
+          )}
           {showReset && (
             <button
               type="button"

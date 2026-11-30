@@ -1,4 +1,5 @@
 import { useStudioStore } from '../../store/useStudioStore';
+import { findTrackForProperty } from '../../store/timelineSlice';
 import { getEffectDefinition } from '../../engine/registry';
 import type { BlendMode, RampPreset } from '../../types/studio';
 import { Sliders } from 'lucide-react';
@@ -27,8 +28,29 @@ export default function EffectInspector({ onParamChange, disabled = false }: Eff
   const updatePassParam = useStudioStore((s) => s.updatePassParam);
   const ascii = useStudioStore((s) => s.ascii);
   const updateAscii = useStudioStore((s) => s.updateAscii);
+  const tracks = useStudioStore((s) => s.tracks);
+  const activeLayerId = useStudioStore((s) => s.activeLayerId);
+  const toggleKeyframeForProperty = useStudioStore((s) => s.toggleKeyframeForProperty);
 
   const selectedPass = activeStack.find((p) => p.instanceId === selectedPassId);
+  const layerId = activeLayerId ?? 'layer-1';
+
+  /** Keyframe binding for one effect-schema parameter (numeric only). */
+  const keyframeBinding = (paramKey: string) => {
+    if (!selectedPass) return undefined;
+    const descriptor = {
+      layerId,
+      target: 'effect' as const,
+      targetId: selectedPass.instanceId,
+      paramKey,
+    };
+    return {
+      active: Boolean(findTrackForProperty(tracks, descriptor)),
+      onToggle: () => {
+        toggleKeyframeForProperty(descriptor);
+      },
+    };
+  };
 
   if (!selectedPass) {
     return (
@@ -131,6 +153,7 @@ export default function EffectInspector({ onParamChange, disabled = false }: Eff
                   isInt={schema.type === 'int'}
                   disabled={disabled}
                   format={formatVal}
+                  keyframe={keyframeBinding(key)}
                   onChange={(val) => {
                     const parsed = schema.type === 'int' ? Math.round(val) : val;
                     updatePassParam(selectedPass.instanceId, key, parsed);

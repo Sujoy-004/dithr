@@ -58,6 +58,35 @@ export interface TimelineSlice {
   selectKeyframe: (keyframeId: string | null) => void;
   recordKeyframe: (trackId: string, value?: number) => Keyframe | null;
   toggleKeyframeAtPlayhead: (trackId: string) => Keyframe | null;
+  /**
+   * Inspector-facing toggle: finds (or lazily creates) the track animating one
+   * property, then adds/removes a keyframe at the playhead. This is the only
+   * UI entry point that can create a track, so the timeline stays reachable
+   * without a separate "add track" dialog.
+   */
+  toggleKeyframeForProperty: (descriptor: KeyframePropertyDescriptor) => Keyframe | null;
+}
+
+/** Identifies one animatable property on one layer. */
+export interface KeyframePropertyDescriptor {
+  layerId: string;
+  target: TimelineTarget;
+  targetId?: string;
+  paramKey: string;
+}
+
+/** Matches `addTrack`'s dedupe key so the UI can ask "is this animated?". */
+export function findTrackForProperty(
+  tracks: readonly KeyframeTrack[] | null | undefined,
+  descriptor: KeyframePropertyDescriptor
+): KeyframeTrack | undefined {
+  return (tracks ?? []).find(
+    (t) =>
+      t.layerId === descriptor.layerId &&
+      t.target === descriptor.target &&
+      (t.targetId ?? '') === (descriptor.targetId ?? '') &&
+      t.paramKey === descriptor.paramKey
+  );
 }
 
 export type TimelineSliceCreator = (
@@ -388,6 +417,16 @@ export const createTimelineSlice: TimelineSliceCreator = (set, get) => ({
       return null;
     }
     return get().recordKeyframe(trackId);
+  },
+
+  toggleKeyframeForProperty: (descriptor) => {
+    const state = get();
+    const existing = findTrackForProperty(state.tracks, descriptor);
+    if (existing) return get().toggleKeyframeAtPlayhead(existing.id);
+
+    const created = get().addTrack({ ...descriptor, keyframes: [] });
+    if (!created) return null;
+    return get().recordKeyframe(created.id);
   },
 });
 

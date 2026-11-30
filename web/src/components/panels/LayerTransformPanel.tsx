@@ -11,6 +11,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { findTrackForProperty, type KeyframePropertyDescriptor } from '../../store/timelineSlice';
 import ParameterSlider from '../ui/ParameterSlider';
 import type { BlendMode } from '../../types/studio';
 import type { WorkspaceLayer } from '../../types/workspace';
@@ -32,10 +33,38 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
   const updateLayerTransform = useStudioStore((s) => s.updateLayerTransform);
   const setLayerOpacity = useStudioStore((s) => s.setLayerOpacity);
   const setLayerBlendMode = useStudioStore((s) => s.setLayerBlendMode);
+  const tracks = useStudioStore((s) => s.tracks);
+  const toggleKeyframeForProperty = useStudioStore((s) => s.toggleKeyframeForProperty);
 
   const layer = propLayer ?? layers.find((l) => l.id === activeLayerId);
 
   const [aspectLocked, setAspectLocked] = useState(true);
+
+  /**
+   * Keyframe binding for one layer property. Transform targets key the layer
+   * transform (rotation in radians, matching the evaluator); opacity keys the
+   * compositor alpha.
+   */
+  const keyframeBinding = (
+    target: 'transform' | 'opacity',
+    paramKey: string,
+    disabledReason?: string
+  ) => {
+    if (!layer) return undefined;
+    const descriptor: KeyframePropertyDescriptor = {
+      layerId: layer.id,
+      target,
+      paramKey,
+    };
+    return {
+      active: Boolean(findTrackForProperty(tracks, descriptor)),
+      disabled: Boolean(disabledReason),
+      disabledReason,
+      onToggle: () => {
+        toggleKeyframeForProperty(descriptor);
+      },
+    };
+  };
 
   if (!layer) {
     return (
@@ -158,6 +187,7 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
           step={0.01}
           disabled={isLocked}
           format={(v) => v.toFixed(2)}
+          keyframe={keyframeBinding('transform', 'position.x')}
           onChange={handlePositionXChange}
         />
         <ParameterSlider
@@ -169,6 +199,7 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
           step={0.01}
           disabled={isLocked}
           format={(v) => v.toFixed(2)}
+          keyframe={keyframeBinding('transform', 'position.y')}
           onChange={handlePositionYChange}
         />
       </div>
@@ -205,6 +236,11 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
           step={0.05}
           disabled={isLocked}
           format={(v) => `${v.toFixed(2)}x`}
+          keyframe={keyframeBinding(
+            'transform',
+            'scale.x',
+            aspectLocked ? 'Unlink the aspect ratio to animate scale axes independently' : undefined
+          )}
           onChange={handleScaleXChange}
         />
         {!aspectLocked && (
@@ -217,6 +253,7 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
             step={0.05}
             disabled={isLocked}
             format={(v) => `${v.toFixed(2)}x`}
+            keyframe={keyframeBinding('transform', 'scale.y')}
             onChange={handleScaleYChange}
           />
         )}
@@ -238,6 +275,7 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
           isInt={true}
           disabled={isLocked}
           format={(v) => `${Math.round(v)}°`}
+          keyframe={keyframeBinding('transform', 'rotation')}
           onChange={handleRotationChange}
         />
       </div>
@@ -257,6 +295,7 @@ export default function LayerTransformPanel({ layer: propLayer }: LayerTransform
           step={0.01}
           disabled={isLocked}
           format={(v) => `${Math.round(v * 100)}%`}
+          keyframe={keyframeBinding('opacity', 'opacity')}
           onChange={(val) => !isLocked && setLayerOpacity(layer.id, val)}
         />
 
