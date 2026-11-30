@@ -4,7 +4,7 @@
  * combination, zero-churn uniform injection, and (later) transport/store actions.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   clampUnit,
   easeIn,
@@ -22,12 +22,22 @@ import {
 } from '../engine/timeline/KeyframeEvaluator';
 import {
   MAX_KEYFRAMES_PER_TRACK,
+  MAX_TIMELINE_TRACKS,
   createKeyframeTrack,
   makeTrackProperty,
   type Keyframe,
   type KeyframeTrack,
 } from '../types/timeline';
 import type { WorkspaceLayer } from '../types/workspace';
+import { useStudioStore } from '../store/useStudioStore';
+import {
+  DEFAULT_TIMELINE_DURATION_MS,
+  MAX_TIMELINE_DURATION_MS,
+  MIN_TIMELINE_DURATION_MS,
+  advanceTimelineTime,
+  snapTimeToFrame,
+  stepTimelineTransport,
+} from '../store/timelineSlice';
 
 function kf(timeMs: number, value: number, easing: Keyframe['easing'] = 'linear'): Keyframe {
   return { id: `kf-${timeMs}-${value}`, timeMs, value, easing };
@@ -433,6 +443,390 @@ describe('Timeline Animation Engine (Task 1: D-09, D-11, D-12, WORK-04)', () => 
       const t = track([kf(900, 9), kf(100, 1), kf(500, 5)]);
       expect(t.keyframes.map((k) => k.timeMs)).toEqual([100, 500, 900]);
       expect(t.property).toBe('effect:ditherSteps');
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Task 3: transport, keyframe CRUD/history, and RAF frame stepping (D-10, D-11)
+// ---------------------------------------------------------------------------
+
+function resetTimelineStore(): void {
+  useStudioStore.getState().clearStack();
+  useStudioStore.getState().clearHistory();
+  useStudioStore.setState({
+    tracks: [],
+    timelineIsPlaying: false,
+    selectedKeyframeId: null,
+    timelineZoom: 1,
+    timeline: {
+      currentTimeMs: 0,
+      durationMs: DEFAULT_TIMELINE_DURATION_MS,
+      fps: 60,
+      isLooping: true,
+      tracks: [],
+    },
+  });
+}
+
+function addEffectTrack(overrides: { paramKey?: string } = {}) {
+  const store = useStudioStore.getState();
+  store.addEffect('dither');
+  // Baseline the history so assertions only cover timeline mutations.
+  useStudioStore.getState().clearHistory();
+  const pass = useStudioStore.getState().activeStack[0];
+  const created = useStudioStore.getState().addTrack({
+    layerId: useStudioStore.getState().activeLayerId ?? 'layer-1',
+    target: 'effect',
+    targetId: pass.instanceId,
+    paramKey: overrides.paramKey ?? 'colorSteps',
+    keyframes: [],
+  });
+  return { pass, track: created };
+}
+
+describe('Timeline transport, keyframe CRUD, and RAF stepping (Task 3: D-10, D-11)', () => {
+  beforeEach(resetTimelineStore);
+  afterEach(() => {
+    useStudioStore.getState().clearHistory();
+  });
+
+  describe('Transport actions (D-10)', () => {
+    it('toggles play/pause state without touching media playback', () => {
+      const store = () => useStudioStore.getState();
+
+      expect(store().timelineIsPlaying).toBe(false);
+      store().playTimeline();
+      expect(store().timelineIsPlaying).toBe(true);
+      store().pauseTimeline();
+      expect(store().timelineIsPlaying).toBe(false);
+
+      store().toggleTimelinePlay();
+      expect(store().timelineIsPlaying).toBe(true);
+      store().toggleTimelinePlay();
+      expect(store().timelineIsPlaying).toBe(false);
+    });
+
+    it('restarts from the top when playing from the parked end', () => {
+      useStudioStore.getState().setTimelineDuration(5000);
+      useStudioStore.getState().setCurrentTime(5000);
+      useStudioStore.getState().playTimeline();
+      expect(useStudioStore.getState().timeline.currentTimeMs).toBe(0);
+      expect(useStudioStore.getState().timelineIsPlaying).toBe(true);
+    });
+
+    it('clamps scrubbed playhead into [0, duration]', () => {
+      const store = () => useStudioStore.getState();
+      store().setCurrentTime(-50);
+      expect(store().timeline.currentTimeMs).toBe(0);
+      store().setCurrentTime(2500);
+      expect(store().timeline.currentTimeMs).toBe(2500);
+      store().setCurrentTime(99_999);
+      expect(store().timeline.currentTimeMs).toBe(5000);
+    });
+
+    it('clamps duration and pulls the playhead back inside it', () => {
+      const store = () => useStudioStore.getState();
+      store().setCurrentTime(4000);
+      store().setTimelineDuration(10);
+      expect(store().timeline.durationMs).toBe(MIN_TIMELINE_DURATION_MS);
+      expect(store().timeline.currentTimeMs).toBe(MIN_TIMELINE_DURATION_MS);
+
+      store().setTimelineDuration(MAX_TIMELINE_DURATION_MS * 10);
+      expect(store().timeline.durationMs).toBe(MAX_TIMELINE_DURATION_MS);
+    });
+
+    it('persists loop and fps toggles into timeline state', () => {
+      const store = () => useStudioStore.getState();
+      store().setLoop(false);
+      expect(store().timeline.isLooping).toBe(false);
+      store().setFps(30);
+      expect(store().timeline.fps).toBe(30);
+      store().setFps(60);
+      expect(store().timeline.fps).toBe(60);
+    });
+
+    it('clamps timeline zoom to the supported range', () => {
+      const store = () => useStudioStore.getState();
+      store().setTimelineZoom(0);
+      expect(store().timelineZoom).toBe(1);
+      store().setTimelineZoom(5);
+      expect(store().timelineZoom).toBe(5);
+      store().setTimelineZoom(1000);
+      expect(store().timelineZoom).toBe(20);
+    });
+
+    it('advanceTimelineTime wraps when looping and parks at the end otherwise', () => {
+      const looped = advanceTimelineTime(4900, 200, 5000, true);
+      expect(looped.wrapped).toBe(true);
+      expect(looped.ended).toBe(false);
+      expect(looped.timeMs).toBeCloseTo(100, 10);
+
+      const ended = advanceTimelineTime(4900, 200, 5000, false);
+      expect(ended.ended).toBe(true);
+      expect(ended.wrapped).toBe(false);
+      expect(ended.timeMs).toBe(5000);
+
+      const mid = advanceTimelineTime(1000, 1000 / 60, 5000, true);
+      expect(mid.timeMs).toBeCloseTo(1016.6667, 3);
+      expect(mid.wrapped).toBe(false);
+
+      const noDuration = advanceTimelineTime(100, 16, 0, true);
+      expect(noDuration).toEqual({ timeMs: 0, wrapped: false, ended: false });
+    });
+
+    it('stepTimelineTransport reports whether playback should continue', () => {
+      const running = stepTimelineTransport(
+        { currentTimeMs: 1000, durationMs: 5000, isLooping: false },
+        1000 / 60
+      );
+      expect(running.playing).toBe(true);
+      expect(running.timeMs).toBeCloseTo(1016.6667, 3);
+
+      const ended = stepTimelineTransport(
+        { currentTimeMs: 4990, durationMs: 5000, isLooping: false },
+        50
+      );
+      expect(ended.ended).toBe(true);
+      expect(ended.playing).toBe(false);
+      expect(ended.timeMs).toBe(5000);
+
+      const wrapped = stepTimelineTransport(
+        { currentTimeMs: 4990, durationMs: 5000, isLooping: true },
+        50
+      );
+      expect(wrapped.wrapped).toBe(true);
+      expect(wrapped.playing).toBe(true);
+      expect(wrapped.timeMs).toBeCloseTo(40, 10);
+    });
+
+    it('snaps scrub positions to 30/60 FPS frame boundaries', () => {
+      expect(snapTimeToFrame(250, 60)).toBe(250);
+      expect(snapTimeToFrame(255, 60)).toBe(250);
+      expect(snapTimeToFrame(10, 30)).toBe(0);
+      expect(snapTimeToFrame(50, 30)).toBeCloseTo(66.667, 3);
+    });
+  });
+
+  describe('Keyframe CRUD and history snapshotting (D-01, D-10)', () => {
+    it('addTrack creates a track, syncs timeline.tracks, and snapshots history', () => {
+      const { track: created } = addEffectTrack();
+      const state = useStudioStore.getState();
+
+      expect(created).not.toBeNull();
+      expect(state.tracks).toHaveLength(1);
+      expect(state.timeline.tracks).toBe(state.tracks);
+      expect(state.undoStack).toHaveLength(1);
+      expect(state.tracks[0].property).toBe('effect:colorSteps');
+    });
+
+    it('addTrack dedupes the same animated property', () => {
+      const { pass } = addEffectTrack();
+      const store = () => useStudioStore.getState();
+      const again = store().addTrack({
+        layerId: store().activeLayerId ?? 'layer-1',
+        target: 'effect',
+        targetId: pass.instanceId,
+        paramKey: 'colorSteps',
+        keyframes: [],
+      });
+
+      expect(store().tracks).toHaveLength(1);
+      expect(again?.id).toBe(store().tracks[0].id);
+      expect(store().undoStack).toHaveLength(1);
+    });
+
+    it('addKeyframe sorts keyframes and pushes a history snapshot per mutation', () => {
+      const { track: created } = addEffectTrack();
+      const trackId = created!.id;
+      const store = () => useStudioStore.getState();
+
+      store().addKeyframe(trackId, kf(1000, 10));
+      store().addKeyframe(trackId, kf(0, 0));
+      store().addKeyframe(trackId, kf(500, 5));
+
+      const trackState = store().tracks[0];
+      expect(trackState.keyframes.map((k) => k.timeMs)).toEqual([0, 500, 1000]);
+      expect(store().undoStack).toHaveLength(4); // addTrack + 3 keyframes
+      expect(store().timeline.tracks[0].keyframes).toHaveLength(3);
+    });
+
+    it('addKeyframe replaces a keyframe inside the snap tolerance', () => {
+      const { track: created } = addEffectTrack();
+      const trackId = created!.id;
+      const store = () => useStudioStore.getState();
+
+      store().addKeyframe(trackId, { ...kf(500, 5), id: 'first' });
+      store().addKeyframe(trackId, { ...kf(500.4, 9), id: 'replacement' });
+
+      const keyframes = store().tracks[0].keyframes;
+      expect(keyframes).toHaveLength(1);
+      expect(keyframes[0].value).toBe(9);
+    });
+
+    it('updateKeyframe edits in place, keeps the id, and re-sorts', () => {
+      const { track: created } = addEffectTrack();
+      const trackId = created!.id;
+      const store = () => useStudioStore.getState();
+
+      store().addKeyframe(trackId, { ...kf(100, 1), id: 'a' });
+      store().addKeyframe(trackId, { ...kf(300, 3), id: 'b' });
+      store().updateKeyframe('a', { timeMs: 500, value: 7, easing: 'easeInOut' });
+
+      const keyframes = store().tracks[0].keyframes;
+      expect(keyframes.map((k) => k.id)).toEqual(['b', 'a']);
+      expect(keyframes[1]).toMatchObject({ id: 'a', timeMs: 500, value: 7, easing: 'easeInOut' });
+      expect(store().isContinuousEditing).toBe(true);
+    });
+
+    it('removeKeyframe deletes the diamond and clears the selection', () => {
+      const { track: created } = addEffectTrack();
+      const trackId = created!.id;
+      const store = () => useStudioStore.getState();
+
+      store().addKeyframe(trackId, { ...kf(250, 2), id: 'doomed' });
+      store().selectKeyframe('doomed');
+      store().removeKeyframe('doomed');
+
+      expect(store().tracks[0].keyframes).toHaveLength(0);
+      expect(store().selectedKeyframeId).toBeNull();
+    });
+
+    it('removeTrack drops the track and clears a selected keyframe', () => {
+      const { track: created } = addEffectTrack();
+      const trackId = created!.id;
+      const store = () => useStudioStore.getState();
+
+      store().addKeyframe(trackId, { ...kf(250, 2), id: 'k' });
+      store().selectKeyframe('k');
+      store().removeTrack(trackId);
+
+      expect(store().tracks).toHaveLength(0);
+      expect(store().timeline.tracks).toHaveLength(0);
+      expect(store().selectedKeyframeId).toBeNull();
+    });
+
+    it('recordKeyframe captures the current parameter value at the playhead', () => {
+      const { pass, track: created } = addEffectTrack();
+      const store = () => useStudioStore.getState();
+
+      store().setCurrentTime(250);
+      const recorded = store().recordKeyframe(created!.id);
+
+      expect(recorded).not.toBeNull();
+      expect(recorded!.timeMs).toBe(250);
+      expect(recorded!.value).toBe(pass.parameters.colorSteps);
+      expect(store().tracks[0].keyframes).toHaveLength(1);
+    });
+
+    it('toggleKeyframeAtPlayhead adds then removes at the same timestamp', () => {
+      const { track: created } = addEffectTrack();
+      const store = () => useStudioStore.getState();
+
+      store().setCurrentTime(1000);
+      const added = store().toggleKeyframeAtPlayhead(created!.id);
+      expect(added).not.toBeNull();
+      expect(store().tracks[0].keyframes).toHaveLength(1);
+
+      const removed = store().toggleKeyframeAtPlayhead(created!.id);
+      expect(removed).toBeNull();
+      expect(store().tracks[0].keyframes).toHaveLength(0);
+    });
+
+    it('refuses new tracks beyond the 64-track budget (T-03-07)', () => {
+      useStudioStore.setState({
+        tracks: Array.from({ length: MAX_TIMELINE_TRACKS }, (_, i) =>
+          createKeyframeTrack({
+            id: `cap-${i}`,
+            layerId: 'layer-1',
+            target: 'effect',
+            targetId: `fx-${i}`,
+            paramKey: `param-${i}`,
+            keyframes: [],
+          })
+        ),
+      });
+
+      const rejected = useStudioStore.getState().addTrack({
+        layerId: 'layer-1',
+        target: 'effect',
+        targetId: 'fx-extra',
+        paramKey: 'extra',
+        keyframes: [],
+      });
+
+      expect(rejected).toBeNull();
+      expect(useStudioStore.getState().tracks).toHaveLength(MAX_TIMELINE_TRACKS);
+    });
+  });
+
+  describe('RAF frame stepping and uniform injection (D-11)', () => {
+    it('advances one frame at a time and injects interpolated uniforms', () => {
+      const uniforms = new Map<string, any>([['fx-1:colorSteps', { value: 0 }]]);
+      const pipeline = { getUniformsMap: () => uniforms };
+      const rafTrack = track([kf(0, 0), kf(1000, 10)], {
+        id: 'raf-track',
+        targetId: 'fx-1',
+        paramKey: 'colorSteps',
+      });
+
+      let timeMs = 0;
+      const frameMs = 1000 / 60;
+      for (let frame = 0; frame < 30; frame += 1) {
+        const step = stepTimelineTransport(
+          { currentTimeMs: timeMs, durationMs: 5000, isLooping: true },
+          frameMs
+        );
+        timeMs = step.timeMs;
+        evaluateAllTracks([rafTrack], timeMs, pipeline);
+      }
+
+      expect(timeMs).toBeCloseTo(500, 6);
+      expect(uniforms.get('fx-1:colorSteps').value).toBeCloseTo(5, 6);
+    });
+
+    it('re-evaluates from the wrapped playhead after a loop boundary', () => {
+      const uniforms = new Map<string, any>([['fx-1:colorSteps', { value: 0 }]]);
+      const pipeline = { getUniformsMap: () => uniforms };
+      const rafTrack = track([kf(0, 0), kf(5000, 10)], {
+        id: 'raf-track',
+        targetId: 'fx-1',
+        paramKey: 'colorSteps',
+      });
+
+      evaluateAllTracks([rafTrack], 4900, pipeline);
+      expect(uniforms.get('fx-1:colorSteps').value).toBeCloseTo(9.8, 6);
+
+      const step = stepTimelineTransport(
+        { currentTimeMs: 4900, durationMs: 5000, isLooping: true },
+        200
+      );
+      expect(step.wrapped).toBe(true);
+      evaluateAllTracks([rafTrack], step.timeMs, pipeline);
+      expect(uniforms.get('fx-1:colorSteps').value).toBeCloseTo(0.2, 6);
+    });
+
+    it('never mutates the store while evaluating a frame (zero React churn)', () => {
+      const uniforms = new Map<string, any>([['fx-1:colorSteps', { value: 0 }]]);
+      const pipeline = { getUniformsMap: () => uniforms };
+      const rafTrack = track([kf(0, 0), kf(1000, 10)], {
+        id: 'raf-track',
+        targetId: 'fx-1',
+        paramKey: 'colorSteps',
+      });
+
+      useStudioStore.setState({ tracks: [rafTrack] });
+      const beforeTimeline = useStudioStore.getState().timeline;
+      const beforeTracks = useStudioStore.getState().tracks;
+      const beforeUndo = useStudioStore.getState().undoStack.length;
+
+      evaluateAllTracks(useStudioStore.getState().tracks, 500, pipeline);
+
+      const after = useStudioStore.getState();
+      expect(after.timeline).toBe(beforeTimeline);
+      expect(after.tracks).toBe(beforeTracks);
+      expect(after.undoStack.length).toBe(beforeUndo);
+      expect(uniforms.get('fx-1:colorSteps').value).toBeCloseTo(5, 6);
     });
   });
 });

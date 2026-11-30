@@ -9,13 +9,23 @@ import { Maximize2, Minimize2, Palette, Webcam, X } from 'lucide-react';
 import { useStudioStore, registerVideoElement, registerPipeline } from '../../store/useStudioStore';
 import { StudioPipeline } from '../../engine/Pipeline';
 import { detectGpuCapabilities, TIER_CONFIGS, type QualityTier } from '../../engine/capabilities';
-import { AudioReactivityEngine } from '../../engine/audio/AudioReactivityEngine';
+import {
+  AudioReactivityEngine,
+  type AudioBandEnergies,
+} from '../../engine/audio/AudioReactivityEngine';
 import { getSharedAnalyserNode } from '../../export/audioGraph';
 import { getEffectDefinition } from '../../engine/registry';
+import { evaluateAllTracks } from '../../engine/timeline/KeyframeEvaluator';
+import {
+  DEFAULT_TIMELINE_DURATION_MS,
+  stepTimelineTransport,
+} from '../../store/timelineSlice';
+import type { KeyframeTrack, TimelineAudioModulation } from '../../types/timeline';
 import type { Dimensions } from '../../types/studio';
 import ViewportHUD from '../canvas/ViewportHUD';
 import Dropzone from '../canvas/Dropzone';
 import MaskHandles from '../canvas/MaskHandles';
+import TimelineTray from './TimelineTray';
 
 const ANIMATED_EFFECTS = new Set([
   'matrix',
@@ -27,6 +37,14 @@ const ANIMATED_EFFECTS = new Set([
   'threeD',
   'pixelSort',
 ]);
+
+/**
+ * How often the RAF clock mirrors `currentTimeMs` into Zustand (D-11).
+ * Keyframe values are injected into uniforms every frame; the store mirror only
+ * feeds the transport readout/playhead, so throttling it keeps playback free of
+ * per-frame React re-renders.
+ */
+const TIMELINE_UI_SYNC_MS = 100;
 
 function getCappedDimensions(
   dims: Dimensions | null | undefined,
@@ -168,6 +186,60 @@ export default function CenterStage() {
     const startTime = performance.now();
     let lastFrameTime = startTime;
 
+    // --- Keyframe timeline clock (D-10, D-11) ------------------------------
+    // The RAF loop owns the authoritative playhead. The Zustand mirror is
+    // throttled (TIMELINE_UI_SYNC_MS) so the transport readout follows along
+    // without re-rendering React at 60 FPS; keyframe values never go through
+    // React state at all.
+    let timelineTimeMs = useStudioStore.getState().timeline?.currentTimeMs ?? 0;
+    let lastTimelineStoreSync = timelineTimeMs;
+    let timelineUiAccumMs = 0;
+    let lastAudioEnergies: AudioBandEnergies | null = null;
+
+    /** D-12: a keyframed effect param keeps its audio mapping as an offset. */
+    const resolveAudioModulation = (track: KeyframeTrack): TimelineAudioModulation | null => {
+      if (track.target !== 'effect' || !track.targetId) return null;
+      const state = useStudioStore.getState();
+      const audio = state.audioState;
+      if (!audio.enabled || audio.status !== 'live') return null;
+
+      const mapping = audio.mappings.find(
+        (m) => m.passInstanceId === track.targetId && m.paramKey === track.paramKey
+      );
+      if (!mapping) return null;
+
+      const pass =
+        state.activeStack.find((p) => p.instanceId === track.targetId) ??
+        state.layers
+          .map((l) => (l.stack ?? []).find((p) => p.instanceId === track.targetId))
+          .find((p) => Boolean(p));
+      const schema = pass
+        ? getEffectDefinition(pass.effectId)?.parameters?.[track.paramKey]
+        : undefined;
+      const min = typeof schema?.min === 'number' ? schema.min : undefined;
+      const max = typeof schema?.max === 'number' ? schema.max : undefined;
+
+      return {
+        enabled: true,
+        band: mapping.band,
+        amount: mapping.amount,
+        mode: 'additive',
+        range: min !== undefined && max !== undefined ? max - min : 1,
+        min,
+        max,
+      };
+    };
+
+    /** Evaluates every track and injects values straight into GPU uniforms. */
+    const evaluateTimelineFrame = (timeMs: number) => {
+      const state = useStudioStore.getState();
+      if (!state.tracks || state.tracks.length === 0) return;
+      evaluateAllTracks(state.tracks, timeMs, pipeline, lastAudioEnergies, {
+        getAudioModulation: resolveAudioModulation,
+        getLayer: (layerId) => useStudioStore.getState().layers.find((l) => l.id === layerId),
+      });
+    };
+
     const loop = (time: number) => {
       if (isPausedRef.current || disposed) return;
 
@@ -189,6 +261,7 @@ export default function CenterStage() {
           audioEngineRef.current.sensitivity = currentAudioState.sensitivity;
           audioEngineRef.current.setPreset(currentAudioState.envelopePreset);
           const energies = audioEngineRef.current.update(analyser, deltaMs);
+          lastAudioEnergies = energies;
 
           if (currentAudioState.mappings.length > 0) {
             const currentStack = useStudioStore.getState().activeStack;
@@ -215,15 +288,59 @@ export default function CenterStage() {
           }
         }
 
+        const timelineState = useStudioStore.getState();
+        if (timelineState.timelineIsPlaying) {
+          const storeTime = timelineState.timeline?.currentTimeMs ?? 0;
+          if (Math.abs(storeTime - lastTimelineStoreSync) > 0.001) {
+            // An external scrub (ruler drag / keyframe select) wins over the clock.
+            timelineTimeMs = storeTime;
+          }
+
+          const step = stepTimelineTransport(
+            {
+              currentTimeMs: timelineTimeMs,
+              durationMs: timelineState.timeline?.durationMs ?? DEFAULT_TIMELINE_DURATION_MS,
+              isLooping: timelineState.timeline?.isLooping ?? true,
+            },
+            deltaMs
+          );
+          timelineTimeMs = step.timeMs;
+
+          timelineUiAccumMs += deltaMs;
+          if (step.ended || step.wrapped || timelineUiAccumMs >= TIMELINE_UI_SYNC_MS) {
+            timelineUiAccumMs = 0;
+            lastTimelineStoreSync = timelineTimeMs;
+            const latest = useStudioStore.getState();
+            useStudioStore.setState({
+              timeline: { ...latest.timeline, currentTimeMs: timelineTimeMs },
+              ...(step.ended ? { timelineIsPlaying: false } : {}),
+            });
+          }
+        } else {
+          timelineTimeMs = timelineState.timeline?.currentTimeMs ?? 0;
+          lastTimelineStoreSync = timelineTimeMs;
+        }
+
+        // D-11: deterministic keyframe evaluation → direct TSL uniform writes.
+        evaluateTimelineFrame(timelineTimeMs);
+
         const renderTime = frozenTime !== null ? frozenTime : (time - startTime) * 0.001;
         pipeline.render(renderTime);
       }
-      animIdRef.current = requestAnimationFrame(loop);
+      // Stop scheduling once nothing needs continuous frames (e.g. timeline
+      // playback ended on a static image) so the loop cannot keep burning GPU.
+      // The paused check also covers a visibilitychange that lands mid-frame.
+      if (!isPausedRef.current && !disposed && shouldRunContinuousLoop()) {
+        animIdRef.current = requestAnimationFrame(loop);
+      } else {
+        animIdRef.current = 0;
+      }
     };
 
     const shouldRunContinuousLoop = () => {
       const s = useStudioStore.getState();
       if (isTestMode || s.mediaType === 'video' || s.mediaType === 'webcam') return true;
+      if (s.timelineIsPlaying) return true;
       if (s.audioState.enabled && s.audioState.status === 'live') return true;
       if (s.activeStack.some((p) => p.enabled && ANIMATED_EFFECTS.has(p.effectId))) return true;
       return false;
@@ -236,6 +353,12 @@ export default function CenterStage() {
           cancelAnimationFrame(animIdRef.current);
           animIdRef.current = 0;
         }
+        // Static view: evaluate the timeline once at the parked playhead so
+        // scrubs and keyframe edits are visible without a continuous loop.
+        const parkedTime = useStudioStore.getState().timeline?.currentTimeMs ?? 0;
+        timelineTimeMs = parkedTime;
+        lastTimelineStoreSync = parkedTime;
+        evaluateTimelineFrame(parkedTime);
         pipeline.render(frozenTime !== null ? frozenTime : 0);
         return;
       }
@@ -311,6 +434,30 @@ export default function CenterStage() {
       }
     });
 
+    // Transport + scrub bridge: start/stop the loop when playback toggles and
+    // render a single on-demand frame when the parked playhead moves (D-10).
+    const unsubTimeline = useStudioStore.subscribe((state, prev) => {
+      if (state.timelineIsPlaying !== prev.timelineIsPlaying) {
+        timelineTimeMs = state.timeline?.currentTimeMs ?? 0;
+        lastTimelineStoreSync = timelineTimeMs;
+        timelineUiAccumMs = 0;
+        startLoopIfNeeded();
+        return;
+      }
+      if (state.timelineIsPlaying) return;
+
+      const nextTime = state.timeline?.currentTimeMs ?? 0;
+      const prevTime = prev.timeline?.currentTimeMs ?? 0;
+      if (nextTime === prevTime && state.tracks === prev.tracks) return;
+
+      timelineTimeMs = nextTime;
+      lastTimelineStoreSync = nextTime;
+      evaluateTimelineFrame(nextTime);
+      if (animIdRef.current === 0) {
+        pipeline.render(frozenTime !== null ? frozenTime : 0);
+      }
+    });
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
         isPausedRef.current = true;
@@ -353,6 +500,7 @@ export default function CenterStage() {
     return () => {
       disposed = true;
       unsubMedia();
+      unsubTimeline();
       if (bootTimer !== null) window.clearTimeout(bootTimer);
       if (idleId !== null && 'cancelIdleCallback' in window) {
         (window as any).cancelIdleCallback(idleId);
@@ -743,14 +891,19 @@ export default function CenterStage() {
         />
       )}
 
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 hidden select-none flex-col gap-0.5 text-[10px] leading-relaxed text-dim md:flex">
+      <div className="pointer-events-none absolute bottom-12 left-3 z-20 hidden select-none flex-col gap-0.5 text-[10px] leading-relaxed text-dim md:flex">
         <span>Scroll to pan · Ctrl+Scroll to zoom · Alt+Drag to pan</span>
         <span className="tabular-nums">
           {dimensions ? `${dimensions.width}×${dimensions.height}` : 'no media'}
         </span>
       </div>
 
-      <ViewportHUD />
+      {/* HUD floats above the collapsed timeline transport bar. */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-9 z-20">
+        <ViewportHUD />
+      </div>
+
+      <TimelineTray />
     </section>
   );
 }
