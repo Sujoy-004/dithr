@@ -25,7 +25,18 @@ import type { Dimensions } from '../../types/studio';
 import ViewportHUD from '../canvas/ViewportHUD';
 import Dropzone from '../canvas/Dropzone';
 import MaskHandles from '../canvas/MaskHandles';
+import ComparisonSlider from '../canvas/ComparisonSlider';
 import TimelineTray from './TimelineTray';
+
+export function isEditableShortcutTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as HTMLElement).tagName !== 'string') return false;
+  const el = target as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    return true;
+  }
+  return Boolean(el.isContentEditable);
+}
 
 const ANIMATED_EFFECTS = new Set([
   'matrix',
@@ -100,6 +111,9 @@ export default function CenterStage() {
   const cycleStudioTheme = useStudioStore((s) => s.cycleStudioTheme);
   const startWebcam = useStudioStore((s) => s.startWebcam);
   const stopWebcam = useStudioStore((s) => s.stopWebcam);
+  const isComparisonActive = useStudioStore((s) => s.isComparisonActive);
+  const splitPosition = useStudioStore((s) => s.splitPosition);
+  const isHoldingCompare = useStudioStore((s) => s.isHoldingCompare);
 
   const stageSectionRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -545,6 +559,49 @@ export default function CenterStage() {
   }, [ascii]);
 
   useEffect(() => {
+    if (pipelineRef.current) {
+      pipelineRef.current.setSplitComparison(
+        isComparisonActive,
+        splitPosition,
+        isHoldingCompare
+      );
+      syncRenderLoopRef.current?.();
+    }
+  }, [isComparisonActive, splitPosition, isHoldingCompare]);
+
+  // Hold-to-compare keyboard shortcut ('\') with input suppression (D-13, D-21)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '\\' && e.code !== 'Backslash') return;
+      if (e.repeat) return;
+      if (isEditableShortcutTarget(e.target)) return;
+      useStudioStore.getState().setHoldingCompare(true);
+      syncRenderLoopRef.current?.();
+    };
+
+    const releaseHold = () => {
+      if (useStudioStore.getState().isHoldingCompare) {
+        useStudioStore.getState().setHoldingCompare(false);
+        syncRenderLoopRef.current?.();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== '\\' && e.code !== 'Backslash') return;
+      releaseHold();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', releaseHold);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releaseHold);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!audioState.enabled || audioState.status !== 'live') {
       const pipeline = pipelineRef.current;
       if (!pipeline) return;
@@ -634,7 +691,11 @@ export default function CenterStage() {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest('[role="button"]') || target.closest('button')) {
+    if (
+      target.closest('[role="button"]') ||
+      target.closest('button') ||
+      target.closest('[role="slider"]')
+    ) {
       return;
     }
 
@@ -818,6 +879,7 @@ export default function CenterStage() {
           />
 
           <MaskHandles />
+          <ComparisonSlider />
         </div>
 
         <video

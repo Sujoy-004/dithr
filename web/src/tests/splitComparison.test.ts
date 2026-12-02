@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { createElement } from 'react';
 import * as THREE from 'three/webgpu';
 import { uniform, vec4 } from 'three/tsl';
 import {
@@ -8,6 +10,12 @@ import {
   SPLIT_DIVIDER_COLOR,
 } from '../engine/shaders/splitCompare';
 import { StudioPipeline } from '../engine/Pipeline';
+import { useStudioStore, registerPipeline } from '../store/useStudioStore';
+import ComparisonSlider, {
+  computeNormalizedSplitFromClientX,
+} from '../components/canvas/ComparisonSlider';
+import ViewportHUD from '../components/canvas/ViewportHUD';
+import { isEditableShortcutTarget } from '../components/layout/CenterStage';
 
 describe('Split Comparison Shader & Pipeline (Task 1: D-13, D-14, WORK-05)', () => {
   describe('clampSplitCoordinate (T-03-09)', () => {
@@ -164,6 +172,137 @@ describe('Split Comparison Shader & Pipeline (Task 1: D-13, D-14, WORK-05)', () 
       pipeline.setSplitComparison(true, 0.5, false);
       expect(pipeline.getSplitComparisonState().active).toBe(true);
       tex.dispose();
+    });
+  });
+
+  describe('Store Actions, Drag Clamping, Hold-to-Compare & Locked Camera (Task 3)', () => {
+    let pipeline: StudioPipeline;
+
+    beforeEach(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 800;
+      canvas.height = 600;
+      pipeline = new StudioPipeline({ canvas });
+      registerPipeline(pipeline);
+
+      useStudioStore.setState({
+        isComparisonActive: false,
+        splitPosition: 0.5,
+        isHoldingCompare: false,
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+      });
+    });
+
+    afterEach(() => {
+      registerPipeline(null);
+      pipeline.dispose();
+    });
+
+    it('toggles comparison mode, updates splitPosition with clamping, and toggles holdCompare', () => {
+      const store = useStudioStore.getState();
+      expect(store.isComparisonActive).toBe(false);
+      expect(store.splitPosition).toBe(0.5);
+      expect(store.isHoldingCompare).toBe(false);
+
+      store.toggleComparison();
+      expect(useStudioStore.getState().isComparisonActive).toBe(true);
+      expect(pipeline.getSplitComparisonState().active).toBe(true);
+
+      store.setSplitPosition(0.32);
+      expect(useStudioStore.getState().splitPosition).toBe(0.32);
+      expect(pipeline.getSplitComparisonState().splitPosition).toBe(0.32);
+
+      // Clamping out-of-bounds values
+      store.setSplitPosition(-0.25);
+      expect(useStudioStore.getState().splitPosition).toBe(0.0);
+      expect(pipeline.getSplitComparisonState().splitPosition).toBe(0.0);
+
+      store.setSplitPosition(1.75);
+      expect(useStudioStore.getState().splitPosition).toBe(1.0);
+      expect(pipeline.getSplitComparisonState().splitPosition).toBe(1.0);
+
+      // Hold-to-compare preserves splitPosition while overriding holdCompare
+      store.setSplitPosition(0.42);
+      store.setHoldingCompare(true);
+      expect(useStudioStore.getState().isHoldingCompare).toBe(true);
+      expect(useStudioStore.getState().splitPosition).toBe(0.42);
+      expect(pipeline.getSplitComparisonState()).toEqual({
+        active: true,
+        splitPosition: 0.42,
+        holdCompare: true,
+      });
+
+      store.setHoldingCompare(false);
+      expect(useStudioStore.getState().isHoldingCompare).toBe(false);
+      expect(useStudioStore.getState().splitPosition).toBe(0.42);
+      expect(pipeline.getSplitComparisonState().holdCompare).toBe(false);
+    });
+
+    it('clamps normalized drag coordinates strictly between 0.0 and 1.0', () => {
+      expect(computeNormalizedSplitFromClientX(100, 100, 400)).toBe(0.0);
+      expect(computeNormalizedSplitFromClientX(300, 100, 400)).toBe(0.5);
+      expect(computeNormalizedSplitFromClientX(500, 100, 400)).toBe(1.0);
+      expect(computeNormalizedSplitFromClientX(20, 100, 400)).toBe(0.0);
+      expect(computeNormalizedSplitFromClientX(750, 100, 400)).toBe(1.0);
+      expect(computeNormalizedSplitFromClientX(200, 100, 0)).toBe(0.5);
+    });
+
+    it('renders ComparisonSlider when active and updates aria-valuenow via keyboard', () => {
+      const { rerender } = render(createElement(ComparisonSlider));
+      expect(screen.queryByRole('slider', { name: /split divider/i })).toBeNull();
+
+      act(() => {
+        useStudioStore.getState().toggleComparison();
+      });
+      rerender(createElement(ComparisonSlider));
+
+      const slider = screen.getByRole('slider', { name: /split divider/i });
+      expect(slider).toHaveAttribute('aria-valuenow', '50');
+
+      fireEvent.keyDown(slider, { key: 'ArrowRight' });
+      expect(useStudioStore.getState().splitPosition).toBeCloseTo(0.52, 5);
+    });
+
+    it('illuminates ViewportHUD Compare button with accent indicator when active or holding', () => {
+      render(createElement(ViewportHUD));
+      const compareBtn = screen.getByRole('button', { name: /Toggle Split View/i });
+      expect(compareBtn.className).not.toContain('border-[#e1ff00]');
+
+      fireEvent.click(compareBtn);
+      expect(useStudioStore.getState().isComparisonActive).toBe(true);
+      expect(compareBtn.className).toContain('border-[#e1ff00]');
+      expect(compareBtn.className).toContain('text-[#e1ff00]');
+    });
+
+    it('suppresses hold-to-compare shortcut when focus is inside editable inputs', () => {
+      const input = document.createElement('input');
+      const textarea = document.createElement('textarea');
+      const select = document.createElement('select');
+      const div = document.createElement('div');
+
+      expect(isEditableShortcutTarget(input)).toBe(true);
+      expect(isEditableShortcutTarget(textarea)).toBe(true);
+      expect(isEditableShortcutTarget(select)).toBe(true);
+      expect(isEditableShortcutTarget(div)).toBe(false);
+      expect(isEditableShortcutTarget(null)).toBe(false);
+    });
+
+    it('keeps camera pan and zoom coordinates strictly locked across comparison operations (D-14)', () => {
+      const store = useStudioStore.getState();
+      store.setZoom(2.5);
+      store.setPan({ x: 140, y: -85 });
+
+      store.toggleComparison();
+      store.setSplitPosition(0.2);
+      store.setHoldingCompare(true);
+      store.setSplitPosition(0.8);
+      store.setHoldingCompare(false);
+      store.toggleComparison();
+
+      const after = useStudioStore.getState();
+      expect(after.zoom).toBe(2.5);
+      expect(after.pan).toEqual({ x: 140, y: -85 });
     });
   });
 });
