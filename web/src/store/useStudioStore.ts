@@ -46,6 +46,7 @@ import {
   type CrtVhsProfileName,
 } from '../engine/registry/modulate/crtVhs';
 import type { StudioPipeline } from '../engine/Pipeline';
+import { clampSplitCoordinate, DEFAULT_SPLIT_POSITION } from '../engine/shaders/splitCompare';
 import {
   DEFAULT_ASCII,
   DEFAULT_POST_PROCESSING,
@@ -105,6 +106,14 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   setZoom: (zoom: number) => void;
   setPan: (pan: Pan) => void;
   resetHUD: () => void;
+
+  // Before/After split comparison (D-13, D-14, WORK-05)
+  isComparisonActive: boolean;
+  splitPosition: number;
+  isHoldingCompare: boolean;
+  toggleComparison: () => void;
+  setSplitPosition: (pos: number) => void;
+  setHoldingCompare: (holding: boolean) => void;
 
   // Actionable error banner (replaces blocking alerts)
   errorBanner: StudioErrorBanner | null;
@@ -585,8 +594,8 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       viewSettings: {
         zoom: s.zoom,
         pan: s.pan,
-        splitCompareActive: false,
-        splitPosition: 0.5,
+        splitCompareActive: s.isComparisonActive,
+        splitPosition: s.splitPosition,
         theme: s.studioTheme,
         themeMode: s.theme,
       },
@@ -607,6 +616,10 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     // Coerce persisted tracks into the full timeline shape (D-22 backward compatibility).
     const restoredTracks = normalizeKeyframeTracks(snapshot.timeline?.tracks);
 
+    const restoredSplitActive = Boolean(snapshot.viewSettings.splitCompareActive);
+    const restoredSplitPos = clampSplitCoordinate(snapshot.viewSettings.splitPosition ?? DEFAULT_SPLIT_POSITION);
+    activePipeline?.setSplitComparison(restoredSplitActive, restoredSplitPos, false);
+
     set({
       layers: snapshot.layers,
       activeLayerId: snapshot.activeLayerId,
@@ -623,6 +636,9 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       timeline: { ...snapshot.timeline, tracks: restoredTracks },
       zoom: snapshot.viewSettings.zoom,
       pan: snapshot.viewSettings.pan,
+      isComparisonActive: restoredSplitActive,
+      splitPosition: restoredSplitPos,
+      isHoldingCompare: false,
       studioTheme: snapshot.viewSettings.theme,
       theme: snapshot.viewSettings.themeMode,
     });
@@ -638,6 +654,25 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   setZoom: (zoom) => set({ zoom: clampZoom(zoom) }),
   setPan: (pan) => set({ pan }),
   resetHUD: () => set({ zoom: DEFAULT_ZOOM, pan: DEFAULT_PAN }),
+
+  isComparisonActive: false,
+  splitPosition: DEFAULT_SPLIT_POSITION,
+  isHoldingCompare: false,
+  toggleComparison: () => {
+    const next = !get().isComparisonActive;
+    activePipeline?.setSplitComparison(next, get().splitPosition, get().isHoldingCompare);
+    set({ isComparisonActive: next });
+  },
+  setSplitPosition: (pos) => {
+    const clamped = clampSplitCoordinate(pos);
+    activePipeline?.setSplitComparison(get().isComparisonActive, clamped, get().isHoldingCompare);
+    set({ splitPosition: clamped });
+  },
+  setHoldingCompare: (holding) => {
+    const nextHolding = Boolean(holding);
+    activePipeline?.setSplitComparison(get().isComparisonActive, get().splitPosition, nextHolding);
+    set({ isHoldingCompare: nextHolding });
+  },
 
   errorBanner: null,
   setErrorBanner: (errorBanner) => set({ errorBanner }),

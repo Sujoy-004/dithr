@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Minus, Plus, Sun, Moon, Play, Pause, Square, Volume2, VolumeX, X } from 'lucide-react';
+import { Minus, Plus, Sun, Moon, Play, Pause, Square, Volume2, VolumeX, X, Columns2 } from 'lucide-react';
 import { useStudioStore, ZOOM_MAX, ZOOM_MIN } from '../../store/useStudioStore';
 import QualityTierBadge from '../ui/QualityTierBadge';
 
@@ -32,6 +32,10 @@ export default function ViewportHUD() {
   const stopVideo = useStudioStore((s) => s.stopVideo);
   const toggleMute = useStudioStore((s) => s.toggleMute);
   const clearMedia = useStudioStore((s) => s.clearMedia);
+  const isComparisonActive = useStudioStore((s) => s.isComparisonActive);
+  const isHoldingCompare = useStudioStore((s) => s.isHoldingCompare);
+  const toggleComparison = useStudioStore((s) => s.toggleComparison);
+  const compareLit = isComparisonActive || isHoldingCompare;
 
   return (
     <div
@@ -111,6 +115,17 @@ export default function ViewportHUD() {
 
       <span aria-hidden className="mx-0.5 h-4 w-px bg-hairline" />
       <HUDButton
+        label="Toggle Split View (\)"
+        active={compareLit}
+        pressed={isComparisonActive}
+        onClick={toggleComparison}
+      >
+        <Columns2 size={13} strokeWidth={1.75} />
+        <span className="hidden sm:inline text-control">Compare</span>
+      </HUDButton>
+
+      <span aria-hidden className="mx-0.5 h-4 w-px bg-hairline" />
+      <HUDButton
         label={`switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
         onClick={toggleTheme}
       >
@@ -128,21 +143,30 @@ function HUDButton({
   label,
   onClick,
   disabled = false,
+  active = false,
+  pressed,
   children,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  active?: boolean;
+  pressed?: boolean;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
       aria-label={label}
+      aria-pressed={pressed}
       title={label}
       onClick={onClick}
       disabled={disabled}
-      className="flex h-8 min-w-8 items-center justify-center gap-1 rounded-full px-1.5 text-default transition-colors enabled:hover:bg-active enabled:hover:text-highlight disabled:text-dim disabled:opacity-40"
+      className={`flex h-8 min-w-8 items-center justify-center gap-1 rounded-full border px-1.5 transition-colors disabled:text-dim disabled:opacity-40 ${
+        active
+          ? 'border-[#e1ff00] text-[#e1ff00] bg-[#e1ff00]/10'
+          : 'border-transparent text-default enabled:hover:bg-active enabled:hover:text-highlight'
+      }`}
     >
       {children}
     </button>
