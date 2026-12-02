@@ -34,7 +34,7 @@ Requirements for Milestone v2.0 Professional Studio. Each maps to roadmap phases
 - [ ] **WORK-01**: User can undo (Ctrl+Z) and redo (Ctrl+Y / Ctrl+Shift+Z) any parameter adjustment, preset switch, or layer change through a non-destructive immutable history stack.
 - [ ] **WORK-02**: User can recover from accidental tab reloads or browser crashes via automatic temporary session state snapshotting.
 - [ ] **WORK-03**: User can composite multiple media layers with independent transform controls, opacity, and blend modes (Normal, Multiply, Screen, Add).
-- [ ] **WORK-04**: User can create and animate parameter keyframes along an interactive timeline with linear and eased interpolation.
+- [x] **WORK-04**: User can create and animate parameter keyframes along an interactive timeline with linear and eased interpolation.
 - [ ] **WORK-05**: User can inspect a split-screen or swipeable before/after comparison between original input media and processed retro output.
 - [ ] **WORK-06**: User can export high-resolution media where exported dimensions, aspect ratios, fonts, and colors exactly match the real-time viewport preview.
 - [ ] **WORK-07**: User can manage multiple exports in a non-blocking export queue with pause, resume, and cancellation controls.
@@ -93,7 +93,7 @@ Which phases cover which requirements. (Populated during roadmap creation).
 | WORK-01 | Phase 3 | Pending |
 | WORK-02 | Phase 3 | Pending |
 | WORK-03 | Phase 3 | Pending |
-| WORK-04 | Phase 3 | Pending |
+| WORK-04 | Phase 3 | Complete |
 | WORK-05 | Phase 3 | Pending |
 | WORK-06 | Phase 3 | Pending |
 | WORK-07 | Phase 3 | Pending |

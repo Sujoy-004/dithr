@@ -101,7 +101,7 @@ Plans:
 - [x] 03-01-PLAN.md — State Architecture, History Stack (Undo/Redo), and Session Recovery
 - [x] 03-02-PLAN.md — Multi-Layer WebGPU/TSL Composition Engine & PassPool Render Target Blending
 - [x] 03-03-PLAN.md — Studio Layer Deck UI, Layer Management & Inspector Binding
-- [ ] 03-04-PLAN.md — Keyframe Parameter Timeline, Animation Interpolation Engine & RAF Evaluation
+- [x] 03-04-PLAN.md — Keyframe Parameter Timeline, Animation Interpolation Engine & RAF Evaluation
 - [ ] 03-05-PLAN.md — Before/After Split Comparison Shader, Draggable Divider & Viewport HUD Integration
 - [ ] 03-06-PLAN.md — Offscreen High-Res Preview-Faithful Export Pipeline & Serialized Export Queue
 - [ ] 03-07-PLAN.md — Studio Workspace Integration, Global Shortcuts (with input suppression), E2E & Vitest Verification
