@@ -28,6 +28,11 @@ import {
   type PostProcessUniforms,
 } from './registry/modulate/postProcess';
 import { hexToRgb } from '../store/palettes';
+import {
+  buildSplitComparisonNode,
+  clampSplitCoordinate,
+  DEFAULT_SPLIT_POSITION,
+} from './shaders/splitCompare';
 
 export interface PipelineOptions {
   canvas: HTMLCanvasElement;
@@ -143,6 +148,18 @@ export class StudioPipeline {
   private currentCacheKey: string | null = null;
   private uniformsMap = new Map<string, any>();
 
+  // Before/After split comparison state & uniforms (D-13, D-14, WORK-05)
+  private splitCompareActive = false;
+  private splitPosition = DEFAULT_SPLIT_POSITION;
+  private holdCompareActive = false;
+  private splitCoordUniform: any;
+  private dividerWidthUniform: any;
+  private holdCompareUniform: any;
+  private compareActiveUniform: any;
+  private splitProcessedTextureNode: any = null;
+  private splitComparisonMaterial: THREE.MeshBasicNodeMaterial | null = null;
+  private splitDummyTexture: THREE.DataTexture | null = null;
+
   private isDisposed = false;
   private unbindContextListeners: (() => void) | null = null;
 
@@ -166,6 +183,12 @@ export class StudioPipeline {
     this.timeUniform = uniform(0.0);
     this.seedUniform = uniform(1.0);
     this.atlasPaddingUniform = uniform(vec2(0.06, 0.06));
+
+    // Split comparison uniforms (D-13, D-14)
+    this.splitCoordUniform = uniform(DEFAULT_SPLIT_POSITION);
+    this.dividerWidthUniform = uniform(0.0);
+    this.holdCompareUniform = uniform(0.0);
+    this.compareActiveUniform = uniform(0.0);
 
     // Stage-0 pre-tone uniforms
     this.preToneUniforms = {
@@ -355,6 +378,7 @@ export class StudioPipeline {
     this.sourceTextureNode = texture(tex);
 
     // Clear pipeline cache so new source texture node is bound
+    this.disposeSplitMaterial();
     this.disposePipelineCache();
     this.syncStack(this.currentStack);
   }
@@ -365,6 +389,7 @@ export class StudioPipeline {
       this.sourceTexture = null;
     }
     this.sourceTextureNode = null;
+    this.disposeSplitMaterial();
     this.disposePipelineCache();
     this.syncStack(this.currentStack);
   }
@@ -470,8 +495,42 @@ export class StudioPipeline {
     this.width = width;
     this.height = height;
     this.resolutionUniform.value.set(width, height);
+    this.dividerWidthUniform.value = this.splitCompareActive ? 1.5 / Math.max(1, width) : 0.0;
     this.studioRenderer.setSize(width, height);
     this.passPool.prune(2);
+  }
+
+  /**
+   * Configures Before/After split comparison mode and hold-to-compare state (D-13, D-14, WORK-05).
+   * Mutates uniforms in-place without recompiling effect graphs.
+   */
+  setSplitComparison(active: boolean, splitPosition: number, holdCompare: boolean): void {
+    const clampedSplit = clampSplitCoordinate(splitPosition);
+    this.splitCompareActive = Boolean(active);
+    this.splitPosition = clampedSplit;
+    this.holdCompareActive = Boolean(holdCompare);
+
+    this.splitCoordUniform.value = clampedSplit;
+    this.compareActiveUniform.value = this.splitCompareActive ? 1.0 : 0.0;
+    this.holdCompareUniform.value = this.holdCompareActive ? 1.0 : 0.0;
+    this.dividerWidthUniform.value = this.splitCompareActive
+      ? 1.5 / Math.max(1, this.width)
+      : 0.0;
+  }
+
+  /**
+   * Returns current split comparison state and uniform values.
+   */
+  getSplitComparisonState(): {
+    active: boolean;
+    splitPosition: number;
+    holdCompare: boolean;
+  } {
+    return {
+      active: this.splitCompareActive,
+      splitPosition: this.splitPosition,
+      holdCompare: this.holdCompareActive,
+    };
   }
 
   /**
@@ -482,7 +541,29 @@ export class StudioPipeline {
     if (this.isDisposed || !this.renderer) return;
     this.timeUniform.value = timeSeconds;
 
+    const comparisonEnabled =
+      (this.splitCompareActive || this.holdCompareActive) && Boolean(this.sourceTextureNode);
+
     if (this.layerCompositor.hasMultipleLayers()) {
+      if (comparisonEnabled) {
+        const processedTarget = this.acquireProcessedTarget();
+        this.layerCompositor.render({
+          renderer: this.renderer,
+          scene: this.scene,
+          camera: this.camera,
+          displayMesh: this.displayMesh,
+          width: this.width,
+          height: this.height,
+          timeSeconds,
+          destinationTarget: processedTarget,
+          postProcess: isPostProcessingActive(this.postSettings)
+            ? { settings: this.postSettings, uniforms: this.postUniforms }
+            : undefined,
+        });
+        this.renderSplitComposite(processedTarget.texture);
+        return;
+      }
+
       this.layerCompositor.render({
         renderer: this.renderer,
         scene: this.scene,
@@ -508,6 +589,15 @@ export class StudioPipeline {
     this.passPool.resetFrame();
 
     if (!this.currentPipeline || this.currentPipeline.stages.length <= 1) {
+      if (comparisonEnabled && this.currentPipeline) {
+        const processedTarget = this.acquireProcessedTarget();
+        this.displayMesh.material = this.currentPipeline.finalMaterial;
+        this.renderer.setRenderTarget(processedTarget);
+        this.renderer.render(this.scene, this.camera);
+        this.renderSplitComposite(processedTarget.texture);
+        return;
+      }
+
       this.displayMesh.material = this.currentPipeline
         ? this.currentPipeline.finalMaterial
         : this.fallbackMaterial;
@@ -549,10 +639,75 @@ export class StudioPipeline {
       }
     }
 
+    if (comparisonEnabled) {
+      const processedTarget = this.acquireProcessedTarget();
+      this.displayMesh.material = this.currentPipeline.finalMaterial;
+      this.renderer.setRenderTarget(processedTarget);
+      this.renderer.render(this.scene, this.camera);
+      this.renderSplitComposite(processedTarget.texture);
+      return;
+    }
+
     // Final stage renders to canvas output
     this.displayMesh.material = this.currentPipeline.finalMaterial;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private acquireProcessedTarget(): THREE.RenderTarget {
+    try {
+      return this.passPool.acquire(this.width, this.height, {
+        format: THREE.RGBAFormat,
+        type: THREE.HalfFloatType,
+      });
+    } catch {
+      return this.passPool.acquire(this.width, this.height, {
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+      });
+    }
+  }
+
+  private renderSplitComposite(processedTexture: THREE.Texture): void {
+    if (!this.renderer || !this.sourceTextureNode) return;
+    const mat = this.getOrCreateSplitMaterial();
+    if (this.splitProcessedTextureNode) {
+      this.splitProcessedTextureNode.value = processedTexture;
+    }
+    this.displayMesh.material = mat;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private getOrCreateSplitMaterial(): THREE.MeshBasicNodeMaterial {
+    if (!this.splitComparisonMaterial) {
+      if (!this.splitDummyTexture) {
+        this.splitDummyTexture = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+        this.splitDummyTexture.needsUpdate = true;
+      }
+      this.splitProcessedTextureNode = texture(this.splitDummyTexture);
+      const splitNode = buildSplitComparisonNode(
+        this.sourceTextureNode,
+        this.splitProcessedTextureNode,
+        this.splitCoordUniform,
+        this.dividerWidthUniform,
+        this.holdCompareUniform,
+        this.compareActiveUniform
+      );
+      const mat = new THREE.MeshBasicNodeMaterial();
+      mat.colorNode = splitNode;
+      mat.needsUpdate = true;
+      this.splitComparisonMaterial = mat;
+    }
+    return this.splitComparisonMaterial;
+  }
+
+  private disposeSplitMaterial(): void {
+    if (this.splitComparisonMaterial) {
+      this.splitComparisonMaterial.dispose();
+      this.splitComparisonMaterial = null;
+    }
+    this.splitProcessedTextureNode = null;
   }
 
   private handleContextLost(): void {
@@ -626,6 +781,11 @@ export class StudioPipeline {
       this.unbindContextListeners = null;
     }
     this.layerCompositor.dispose();
+    this.disposeSplitMaterial();
+    if (this.splitDummyTexture) {
+      this.splitDummyTexture.dispose();
+      this.splitDummyTexture = null;
+    }
     this.disposePipelineCache();
     this.passPool.disposeAll();
     this.textureAtlas.dispose();
