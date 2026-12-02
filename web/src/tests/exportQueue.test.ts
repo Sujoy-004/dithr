@@ -1,0 +1,225 @@
+import { describe, it, expect, vi } from 'vitest';
+import {
+  ExportQueueManager,
+  MAX_CONCURRENT_CLIENT_JOBS,
+  MAX_CONCURRENT_SERVER_JOBS,
+} from '../export/queue/ExportQueueManager';
+
+function createDeferred<T>() {
+  let resolve!: (val: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('ExportQueueManager (D-17, D-18, D-19, T-03-11, WORK-07)', () => {
+  it('enforces client concurrency <= 2 and runs queued 3rd client job after slot frees', async () => {
+    const queue = new ExportQueueManager();
+    const d1 = createDeferred<{ downloadUrl: string }>();
+    const d2 = createDeferred<{ downloadUrl: string }>();
+    const d3 = createDeferred<{ downloadUrl: string }>();
+
+    const j1 = queue.enqueue({
+      name: 'frame-1.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: () => d1.promise,
+    });
+    const j2 = queue.enqueue({
+      name: 'frame-2.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: () => d2.promise,
+    });
+    const j3 = queue.enqueue({
+      name: 'frame-3.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: () => d3.promise,
+    });
+
+    expect(MAX_CONCURRENT_CLIENT_JOBS).toBe(2);
+    expect(queue.getActiveCounts()).toEqual({ client: 2, server: 0 });
+
+    let jobs = queue.getJobs();
+    expect(jobs.find((j) => j.id === j1.id)?.state).toBe('rendering');
+    expect(jobs.find((j) => j.id === j2.id)?.state).toBe('rendering');
+    expect(jobs.find((j) => j.id === j3.id)?.state).toBe('pending');
+
+    d1.resolve({ downloadUrl: 'blob:frame-1' });
+    await vi.waitFor(() => {
+      const current = queue.getJobs();
+      expect(current.find((j) => j.id === j1.id)?.state).toBe('completed');
+      expect(current.find((j) => j.id === j3.id)?.state).toBe('rendering');
+    });
+
+    d2.resolve({ downloadUrl: 'blob:frame-2' });
+    d3.resolve({ downloadUrl: 'blob:frame-3' });
+
+    await vi.waitFor(() => {
+      expect(queue.getActiveCounts()).toEqual({ client: 0, server: 0 });
+      expect(queue.getJobs().every((j) => j.state === 'completed')).toBe(true);
+    });
+  });
+
+  it('strictly serializes server MP4 jobs to 1 active job in FIFO order (T-03-11)', async () => {
+    const queue = new ExportQueueManager();
+    const order: string[] = [];
+    const s1 = createDeferred<{ downloadUrl: string }>();
+    const s2 = createDeferred<{ downloadUrl: string }>();
+
+    const j1 = queue.enqueue({
+      name: 'clip-1.mp4',
+      format: 'mp4',
+      resolution: { width: 1920, height: 1080 },
+      execute: async () => {
+        order.push('start-1');
+        const res = await s1.promise;
+        order.push('end-1');
+        return res;
+      },
+    });
+
+    const j2 = queue.enqueue({
+      name: 'clip-2.mp4',
+      format: 'mp4',
+      resolution: { width: 1920, height: 1080 },
+      execute: async () => {
+        order.push('start-2');
+        const res = await s2.promise;
+        order.push('end-2');
+        return res;
+      },
+    });
+
+    expect(MAX_CONCURRENT_SERVER_JOBS).toBe(1);
+    expect(queue.getActiveCounts()).toEqual({ client: 0, server: 1 });
+    expect(order).toEqual(['start-1']);
+    expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('pending');
+
+    s1.resolve({ downloadUrl: 'https://api.example/download/1' });
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === j1.id)?.state).toBe('completed');
+      expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('transcoding');
+    });
+    expect(order).toEqual(['start-1', 'end-1', 'start-2']);
+
+    s2.resolve({ downloadUrl: 'https://api.example/download/2' });
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('completed');
+    });
+    expect(order).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
+  });
+
+  it('terminates client worker and aborts signal on immediate cancellation (D-18)', async () => {
+    const queue = new ExportQueueManager();
+    const terminateSpy = vi.fn();
+    const cancelHandlerSpy = vi.fn();
+    let aborted = false;
+    const d1 = createDeferred<{ downloadUrl: string }>();
+
+    const job = queue.enqueue({
+      name: 'anim.gif',
+      format: 'gif',
+      resolution: { width: 1280, height: 720 },
+      execute: async (ctx) => {
+        ctx.registerWorker({ terminate: terminateSpy });
+        ctx.registerCancelHandler(cancelHandlerSpy);
+        ctx.signal.addEventListener('abort', () => {
+          aborted = true;
+        });
+        ctx.updateProgress(42, 'Encoding GIF frame 25/60');
+        return d1.promise;
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(queue.getJobs()[0]?.progress).toBe(42);
+    });
+
+    await queue.cancelJob(job.id);
+
+    expect(terminateSpy).toHaveBeenCalledTimes(1);
+    expect(cancelHandlerSpy).toHaveBeenCalledTimes(1);
+    expect(aborted).toBe(true);
+    expect(queue.getJobs()[0]?.state).toBe('canceled');
+    expect(queue.getActiveCounts()).toEqual({ client: 0, server: 0 });
+  });
+
+  it('cancels active server job via backend API and advances next queued server job', async () => {
+    const cancelServerExport = vi.fn().mockResolvedValue(undefined);
+    const queue = new ExportQueueManager({ cancelServerExport });
+    const s1 = createDeferred<{ downloadUrl: string }>();
+    const s2 = createDeferred<{ downloadUrl: string }>();
+
+    const j1 = queue.enqueue({
+      name: 'server-1.mp4',
+      format: 'mp4',
+      resolution: { width: 1920, height: 1080 },
+      execute: async (ctx) => {
+        ctx.registerServerSession('srv-job-1', 'tok-1');
+        return s1.promise;
+      },
+    });
+
+    const j2 = queue.enqueue({
+      name: 'server-2.mp4',
+      format: 'mp4',
+      resolution: { width: 1920, height: 1080 },
+      execute: () => s2.promise,
+    });
+
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === j1.id)?.serverJobId).toBe('srv-job-1');
+    });
+
+    await queue.cancelJob(j1.id);
+
+    expect(cancelServerExport).toHaveBeenCalledWith('srv-job-1', 'tok-1');
+    expect(queue.getJobs().find((j) => j.id === j1.id)?.state).toBe('canceled');
+    expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('transcoding');
+
+    s2.resolve({ downloadUrl: 'https://api.example/download/2' });
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('completed');
+    });
+  });
+
+  it('captures failure errors and revokes object URLs on cleanup (D-19)', async () => {
+    const revokeUrl = vi.fn();
+    const queue = new ExportQueueManager({ revokeUrl });
+
+    const failJob = queue.enqueue({
+      name: 'bad.png',
+      format: 'png',
+      resolution: { width: 3840, height: 2160 },
+      execute: async () => {
+        throw new Error('VRAM exhausted');
+      },
+    });
+
+    const okJob = queue.enqueue({
+      name: 'good.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: async () => ({
+        downloadUrl: 'blob:http://localhost/good-123',
+        isObjectUrl: true,
+      }),
+    });
+
+    await vi.waitFor(() => {
+      const jobs = queue.getJobs();
+      expect(jobs.find((j) => j.id === failJob.id)?.state).toBe('failed');
+      expect(jobs.find((j) => j.id === failJob.id)?.error).toBe('VRAM exhausted');
+      expect(jobs.find((j) => j.id === okJob.id)?.state).toBe('completed');
+    });
+
+    queue.clearCompletedJobs();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:http://localhost/good-123');
+    expect(queue.getJobs()).toHaveLength(0);
+  });
+});
