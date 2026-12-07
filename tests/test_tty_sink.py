@@ -172,7 +172,9 @@ def test_tty_sizing_respects_terminal_bounds(
     """The fitted grid never escapes the terminal in either dimension."""
     monkeypatch.setattr("src.main._stdout_is_tty", lambda: True)
     monkeypatch.setattr("src.main._terminal_size", lambda: (avail_w, avail_h))
-    cols, rows = src.main._tty_output_size(Config(), aspect)
+    size = src.main._tty_output_size(Config(), aspect)
+    assert size is not None
+    cols, rows = size
     assert 1 <= cols <= avail_w
     assert 1 <= rows <= avail_h
 

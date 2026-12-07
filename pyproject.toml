@@ -46,6 +46,7 @@ packages = ["src"]
 # both work, and makes the suite runnable from any directory.
 pythonpath = ["."]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 # Type-check the package, not the test suite. Deliberately not strict: the

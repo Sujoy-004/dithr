@@ -61,6 +61,7 @@ def test_terminate_job_process_tree_recursive():
         text=True,
     )
     parent_pid = parent.pid
+    assert parent.stdout is not None
     child_pid_line = parent.stdout.readline().strip()
     assert child_pid_line.isdigit(), f"Expected child pid, got: {child_pid_line}"
     child_pid = int(child_pid_line)

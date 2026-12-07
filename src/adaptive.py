@@ -35,6 +35,7 @@ rather than reporting a degradation that does nothing.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 
 FULL = 0
 NO_SMOOTHING = 1
@@ -121,7 +122,7 @@ class QualityController:
         return self.level
 
 
-def apply_level(level: int, levers: list[tuple[object, str]]) -> None:
+def apply_level(level: int, levers: Sequence[tuple[object, str]]) -> None:
     """Push a controller level onto the live levers, cheapest quality first.
 
     ``levers`` is ordered by what is shed first and built by the caller from the

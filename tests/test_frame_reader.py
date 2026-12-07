@@ -140,10 +140,12 @@ class FakeFFmpegProc:
     def poll(self):
         return None if self.alive else self.returncode
 
-    def wait(self, timeout=None):
+    def wait(self, timeout: float | None = None):
         self.reaped += 1
         if self.hang:
-            raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout)
+            raise subprocess.TimeoutExpired(
+                cmd="ffmpeg", timeout=0.0 if timeout is None else timeout
+            )
         self.alive = False
         return self.returncode
 
@@ -280,6 +282,7 @@ def test_close_terminates_reaps_and_closes_streams(tmp_path, monkeypatch):
     assert proc.terminated == 1
     assert proc.reaped >= 1        # reaped, so no zombie is left behind
     assert proc.stdout.closed      # stdout released
+    assert proc.stderr_file is not None
     assert proc.stderr_file.closed  # captured log released
     reader.close()                 # idempotent
     assert proc.terminated == 1
@@ -301,6 +304,7 @@ def test_close_survives_terminate_error(tmp_path, monkeypatch):
     )
     reader.close()
     assert proc.stdout.closed
+    assert proc.stderr_file is not None
     assert proc.stderr_file.closed
 
 
@@ -328,6 +332,7 @@ def test_open_twice_terminates_the_first_process(tmp_path, monkeypatch):
     assert first.terminated == 1
     assert first.reaped >= 1
     assert first.stdout.closed
+    assert first.stderr_file is not None
     assert first.stderr_file.closed
     assert reader._process is second
     reader.close()
@@ -437,6 +442,7 @@ def test_short_read_with_fatal_stderr_raises(tmp_path, monkeypatch):
         stderr_text=TRUNCATED_TAIL.encode(),
     )
     reason = classify_decode_termination(TRUNCATED_TAIL)
+    assert reason is not None
     with pytest.raises(FFmpegDecodeError) as excinfo:
         reader.read_frame()
     message = str(excinfo.value)
@@ -537,7 +543,9 @@ def test_short_read_after_a_wait_timeout_is_classified(tmp_path, monkeypatch):
     )
     with pytest.raises(FFmpegDecodeError) as excinfo:
         reader.read_frame()
-    assert classify_decode_termination(TRUNCATED_TAIL) in str(excinfo.value)
+    reason = classify_decode_termination(TRUNCATED_TAIL)
+    assert reason is not None
+    assert reason in str(excinfo.value)
     reader.close()
 
 
@@ -598,7 +606,7 @@ def _make_clip(path, ffmpeg):
 def _decode_all(path, ffmpeg, width=16, height=16):
     """Drain a reader to EOF, returning the frames it produced."""
     reader = FFmpegFrameReader(str(path), width, height, ffmpeg=ffmpeg)
-    frames = []
+    frames: list[bytes] = []
     reader.open()
     try:
         for _ in range(300):  # bounded: a reader that never reports EOF must
