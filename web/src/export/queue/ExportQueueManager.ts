@@ -28,6 +28,9 @@ interface ActiveJobRuntime {
   abortController: AbortController;
   workers: Set<ExportWorkerHandle>;
   cancelHandlers: Set<() => void | Promise<void>>;
+  pausedFromState?: 'rendering' | 'transcoding';
+  pausePromise?: Promise<void>;
+  resumeResolver?: () => void;
 }
 
 function generateJobId(): string {
@@ -116,6 +119,67 @@ export class ExportQueueManager {
     return { ...job, resolution: { ...job.resolution } };
   }
 
+  pauseJob(id: string): void {
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job) return;
+    if (
+      job.state === 'completed' ||
+      job.state === 'failed' ||
+      job.state === 'canceled' ||
+      job.state === 'paused'
+    ) {
+      return;
+    }
+
+    if (job.state === 'pending') {
+      job.state = 'paused';
+      job.stageLabel = 'Paused';
+      this.notify();
+      return;
+    }
+
+    if (job.state === 'rendering' || job.state === 'transcoding') {
+      const runtime = this.runtimes.get(id);
+      if (runtime) {
+        runtime.pausedFromState = job.state;
+        if (!runtime.pausePromise) {
+          runtime.pausePromise = new Promise<void>((resolve) => {
+            runtime.resumeResolver = resolve;
+          });
+        }
+      }
+      job.state = 'paused';
+      job.stageLabel = 'Paused';
+      this.notify();
+    }
+  }
+
+  resumeJob(id: string): void {
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job || job.state !== 'paused') return;
+
+    const runtime = this.runtimes.get(id);
+    if (runtime) {
+      job.state =
+        runtime.pausedFromState ??
+        (job.target === 'server' ? 'transcoding' : 'rendering');
+      job.stageLabel =
+        job.target === 'server' ? 'Resuming server job' : 'Resuming';
+      const resolve = runtime.resumeResolver;
+      runtime.pausePromise = undefined;
+      runtime.resumeResolver = undefined;
+      runtime.pausedFromState = undefined;
+      resolve?.();
+      this.notify();
+      return;
+    }
+
+    job.state = 'pending';
+    job.stageLabel = 'Queued';
+    this.notify();
+    this.schedule();
+  }
+
   async cancelJob(id: string): Promise<void> {
     const job = this.jobs.find((j) => j.id === id);
     if (!job) return;
@@ -129,6 +193,12 @@ export class ExportQueueManager {
 
     const runtime = this.runtimes.get(id);
     if (runtime) {
+      const resolve = runtime.resumeResolver;
+      runtime.pausePromise = undefined;
+      runtime.resumeResolver = undefined;
+      runtime.pausedFromState = undefined;
+      resolve?.();
+
       runtime.abortController.abort();
 
       for (const worker of runtime.workers) {
@@ -172,7 +242,12 @@ export class ExportQueueManager {
     if (idx === -1) return;
 
     const job = this.jobs[idx];
-    if (job.state === 'pending' || job.state === 'rendering' || job.state === 'transcoding') {
+    if (
+      job.state === 'pending' ||
+      job.state === 'paused' ||
+      job.state === 'rendering' ||
+      job.state === 'transcoding'
+    ) {
       void this.cancelJob(id);
     }
 
@@ -204,7 +279,12 @@ export class ExportQueueManager {
 
   dispose(): void {
     for (const job of [...this.jobs]) {
-      if (job.state === 'pending' || job.state === 'rendering' || job.state === 'transcoding') {
+      if (
+        job.state === 'pending' ||
+        job.state === 'paused' ||
+        job.state === 'rendering' ||
+        job.state === 'transcoding'
+      ) {
         void this.cancelJob(job.id);
       } else {
         this.revokeJobUrl(job);
@@ -263,7 +343,13 @@ export class ExportQueueManager {
       job,
       signal: abortController.signal,
       updateProgress: (progress: number, stageLabel: string, state?: ExportJobState) => {
-        if (job.state === 'canceled' || abortController.signal.aborted) return;
+        if (
+          job.state === 'canceled' ||
+          job.state === 'paused' ||
+          abortController.signal.aborted
+        ) {
+          return;
+        }
         job.progress = Math.max(0, Math.min(100, Math.round(progress)));
         job.stageLabel = stageLabel;
         if (state && state !== 'canceled') {
@@ -289,6 +375,12 @@ export class ExportQueueManager {
         job.serverJobId = serverJobId;
         job.serverJobToken = serverJobToken;
         this.notify();
+      },
+      waitIfPaused: async () => {
+        if (abortController.signal.aborted) return;
+        if (runtime.pausePromise) {
+          await runtime.pausePromise;
+        }
       },
     };
 

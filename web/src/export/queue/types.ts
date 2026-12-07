@@ -8,6 +8,7 @@ export type QueueExportFormat = ExportFormat | 'mp4';
 
 export type ExportJobState =
   | 'pending'
+  | 'paused'
   | 'rendering'
   | 'transcoding'
   | 'completed'
@@ -58,6 +59,7 @@ export interface ExportExecutionContext {
   registerCancelHandler: (handler: () => void | Promise<void>) => void;
   registerWorker: (worker: ExportWorkerHandle) => void;
   registerServerSession: (serverJobId: string, serverJobToken?: string) => void;
+  waitIfPaused: () => Promise<void>;
 }
 
 export type ExportJobExecutor = (

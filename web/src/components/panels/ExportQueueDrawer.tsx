@@ -1,4 +1,4 @@
-import { Download, FileImage, FileText, Film, Trash2, X, XCircle } from 'lucide-react';
+import { Download, FileImage, FileText, Film, Pause, Play, Trash2, X, XCircle } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import type { ExportJob, QueueExportFormat } from '../../export/queue/types';
 
@@ -12,7 +12,7 @@ function FormatIcon({ format }: { format: QueueExportFormat }) {
   return <Film size={13} className="shrink-0 text-highlight" aria-hidden />;
 }
 
-function isJobActive(job: ExportJob): boolean {
+function canPauseJob(job: ExportJob): boolean {
   return job.state === 'pending' || job.state === 'rendering' || job.state === 'transcoding';
 }
 
@@ -20,6 +20,8 @@ export default function ExportQueueDrawer() {
   const queueJobs = useStudioStore((s) => s.queueJobs);
   const isQueueDrawerOpen = useStudioStore((s) => s.isQueueDrawerOpen);
   const setQueueDrawerOpen = useStudioStore((s) => s.setQueueDrawerOpen);
+  const pauseJob = useStudioStore((s) => s.pauseJob);
+  const resumeJob = useStudioStore((s) => s.resumeJob);
   const cancelJob = useStudioStore((s) => s.cancelJob);
   const removeJob = useStudioStore((s) => s.removeJob);
   const clearCompletedJobs = useStudioStore((s) => s.clearCompletedJobs);
@@ -68,7 +70,9 @@ export default function ExportQueueDrawer() {
           </p>
         ) : (
           queueJobs.map((job) => {
-            const active = isJobActive(job);
+            const canPause = canPauseJob(job);
+            const isPaused = job.state === 'paused';
+            const canCancel = canPause || isPaused;
             const workerBadge =
               job.target === 'server' ? 'Server Worker · Serialized' : 'Client Worker';
 
@@ -90,9 +94,16 @@ export default function ExportQueueDrawer() {
                       </div>
                     </div>
                   </div>
-                  <span className="shrink-0 border border-hairline bg-panel px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-dim">
-                    {workerBadge}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {isPaused && (
+                      <span className="border border-highlight bg-active px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-max">
+                        Paused
+                      </span>
+                    )}
+                    <span className="border border-hairline bg-panel px-1.5 py-0.5 text-[9px] uppercase tracking-wider text-dim">
+                      {workerBadge}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-1">
@@ -115,7 +126,29 @@ export default function ExportQueueDrawer() {
                 )}
 
                 <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                  {active && (
+                  {canPause && (
+                    <button
+                      type="button"
+                      aria-label={`Pause ${job.name}`}
+                      onClick={() => pauseJob(job.id)}
+                      className="flex items-center gap-1 border border-hairline bg-panel px-2 py-0.5 text-[10px] text-dim hover:border-border-strong hover:text-highlight"
+                    >
+                      <Pause size={11} aria-hidden />
+                      <span>Pause</span>
+                    </button>
+                  )}
+                  {isPaused && (
+                    <button
+                      type="button"
+                      aria-label={`Resume ${job.name}`}
+                      onClick={() => resumeJob(job.id)}
+                      className="flex items-center gap-1 border border-highlight bg-active px-2 py-0.5 text-[10px] font-medium text-max hover:opacity-90"
+                    >
+                      <Play size={11} aria-hidden />
+                      <span>Resume</span>
+                    </button>
+                  )}
+                  {canCancel && (
                     <button
                       type="button"
                       aria-label={`Cancel ${job.name}`}
@@ -137,7 +170,7 @@ export default function ExportQueueDrawer() {
                       <span>Download</span>
                     </a>
                   )}
-                  {!active && (
+                  {!canCancel && (
                     <button
                       type="button"
                       aria-label={`Remove ${job.name}`}

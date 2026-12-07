@@ -252,6 +252,8 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   queueJobs: ExportJob[];
   isQueueDrawerOpen: boolean;
   enqueueJob: (jobConfig: EnqueueExportJobConfig) => ExportJob;
+  pauseJob: (id: string) => void;
+  resumeJob: (id: string) => void;
   cancelJob: (id: string) => Promise<void>;
   removeJob: (id: string) => void;
   clearCompletedJobs: () => void;
@@ -1605,6 +1607,14 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     const job = exportQueueManager.enqueue(jobConfig);
     set({ queueJobs: exportQueueManager.getJobs() });
     return job;
+  },
+  pauseJob: (id) => {
+    exportQueueManager.pauseJob(id);
+    set({ queueJobs: exportQueueManager.getJobs() });
+  },
+  resumeJob: (id) => {
+    exportQueueManager.resumeJob(id);
+    set({ queueJobs: exportQueueManager.getJobs() });
   },
   cancelJob: async (id) => {
     await exportQueueManager.cancelJob(id);
