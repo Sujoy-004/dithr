@@ -31,13 +31,13 @@ Requirements for Milestone v2.0 Professional Studio. Each maps to roadmap phases
 
 ### Creative Workspace & Export Studio
 
-- [ ] **WORK-01**: User can undo (Ctrl+Z) and redo (Ctrl+Y / Ctrl+Shift+Z) any parameter adjustment, preset switch, or layer change through a non-destructive immutable history stack.
-- [ ] **WORK-02**: User can recover from accidental tab reloads or browser crashes via automatic temporary session state snapshotting.
-- [ ] **WORK-03**: User can composite multiple media layers with independent transform controls, opacity, and blend modes (Normal, Multiply, Screen, Add).
+- [x] **WORK-01**: User can undo (Ctrl+Z) and redo (Ctrl+Y / Ctrl+Shift+Z) any parameter adjustment, preset switch, or layer change through a non-destructive immutable history stack.
+- [x] **WORK-02**: User can recover from accidental tab reloads or browser crashes via automatic temporary session state snapshotting.
+- [x] **WORK-03**: User can composite multiple media layers with independent transform controls, opacity, and blend modes (Normal, Multiply, Screen, Add).
 - [x] **WORK-04**: User can create and animate parameter keyframes along an interactive timeline with linear and eased interpolation.
 - [x] **WORK-05**: User can inspect a split-screen or swipeable before/after comparison between original input media and processed retro output.
-- [ ] **WORK-06**: User can export high-resolution media where exported dimensions, aspect ratios, fonts, and colors exactly match the real-time viewport preview.
-- [ ] **WORK-07**: User can manage multiple exports in a non-blocking export queue with pause, resume, and cancellation controls.
+- [x] **WORK-06**: User can export high-resolution media where exported dimensions, aspect ratios, fonts, and colors exactly match the real-time viewport preview.
+- [x] **WORK-07**: User can manage multiple exports in a non-blocking export queue with pause, resume, and cancellation controls.
 
 ### Persistence, Community & Distribution
 
@@ -90,13 +90,13 @@ Which phases cover which requirements. (Populated during roadmap creation).
 | FX-04 | Phase 2 | Complete |
 | FX-05 | Phase 2 | Complete |
 | FX-06 | Phase 2 | Complete |
-| WORK-01 | Phase 3 | Pending |
-| WORK-02 | Phase 3 | Pending |
-| WORK-03 | Phase 3 | Pending |
+| WORK-01 | Phase 3 | Complete |
+| WORK-02 | Phase 3 | Complete |
+| WORK-03 | Phase 3 | Complete |
 | WORK-04 | Phase 3 | Complete |
 | WORK-05 | Phase 3 | Complete |
-| WORK-06 | Phase 3 | Pending |
-| WORK-07 | Phase 3 | Pending |
+| WORK-06 | Phase 3 | Complete |
+| WORK-07 | Phase 3 | Complete |
 | PERSIST-01 | Phase 4 | Pending |
 | PERSIST-02 | Phase 4 | Pending |
 | PERSIST-03 | Phase 4 | Pending |
