@@ -758,6 +758,14 @@ export class StudioPipeline {
     return this.layerCompositor;
   }
 
+  getSourceTexture(): THREE.Texture | null {
+    return this.sourceTexture;
+  }
+
+  getLayerSourceTexture(layerId: string): THREE.Texture | null {
+    return this.layerCompositor.getLayerSourceTexture(layerId);
+  }
+
   syncLayers(layers: WorkspaceLayer[], tier: QualityTier = this.currentTier): void {
     this.currentTier = tier;
     this.layerCompositor.syncLayers(layers, tier);

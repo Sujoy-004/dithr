@@ -1,8 +1,10 @@
 import { useState, useEffect } from 'react';
+import * as THREE from 'three/webgpu';
 import { Boxes, Download, FileImage, FileText, Film, ListOrdered } from 'lucide-react';
 import { getActivePipeline, useStudioStore } from '../../store/useStudioStore';
 import { TIER_CONFIGS } from '../../engine/capabilities';
-import { exportRasterImage } from '../../export/imageExport';
+import { OffscreenExportPipeline } from '../../engine/export/OffscreenExportPipeline';
+import { downloadBlob } from '../../export/download';
 import { exportAsciiText } from '../../export/textExport';
 import { exportAsciiSvg } from '../../export/svgExport';
 import { exportThreeJsHtml } from '../../export/threejsExport';
@@ -79,22 +81,87 @@ export default function ExportDrawer() {
 
   const handleRaster = (format: 'png' | 'jpeg') => {
     const canvas = getCanvas();
-    if (!canvas) return;
-    const width = dimensions?.width ?? canvas.width;
-    const height = dimensions?.height ?? canvas.height;
+    const state = useStudioStore.getState();
+    if (!canvas && !state.dimensions) return;
+
+    const projectState = {
+      layers: state.layers,
+      tone: state.tone,
+      processing: state.processing,
+      postProcessing: state.postProcessing,
+      ascii: state.ascii,
+      timeline: state.timeline,
+    };
+    const timeMs = (state.playbackTime || 0) * 1000;
+    const tier = state.activeTier;
+    const previewWidth = Math.max(1, canvas?.width ?? state.dimensions?.width ?? 1);
+    const exportWidth = Math.max(1, state.dimensions?.width ?? previewWidth);
+    const exportHeight = Math.max(1, state.dimensions?.height ?? canvas?.height ?? 1);
+
     setQueueDrawerOpen(true);
     enqueueJob({
       name: `dithr-export.${format}`,
       format,
       target: 'client',
-      resolution: { width, height },
+      resolution: { width: exportWidth, height: exportHeight },
       execute: async (ctx) => {
-        ctx.updateProgress(25, 'Rendering GPU frame', 'rendering');
-        getActivePipeline()?.render(useStudioStore.getState().playbackTime || 0);
-        await exportRasterImage(canvas, format);
-        ctx.updateProgress(100, 'Completed', 'completed');
-        showToast(`Exported ${format.toUpperCase()}`);
-        return { downloadUrl: '', isObjectUrl: false };
+        await (ctx as { waitIfPaused?: () => Promise<void> }).waitIfPaused?.();
+        const offscreen = new OffscreenExportPipeline({
+          exportWidth,
+          exportHeight,
+          previewWidth,
+          projectState,
+          tier,
+        });
+        const tempTextures: THREE.Texture[] = [];
+        try {
+          ctx.updateProgress(20, 'Initializing offscreen GPU', 'rendering');
+          await offscreen.init();
+
+          const activePipeline = getActivePipeline();
+          const sourceTex = activePipeline?.getSourceTexture();
+          if (sourceTex?.image) {
+            const clonedTex = new THREE.Texture(sourceTex.image);
+            clonedTex.needsUpdate = true;
+            tempTextures.push(clonedTex);
+            offscreen.setSourceTexture(clonedTex);
+          } else {
+            const srcEl = await getSourceElement();
+            const fallbackTex = new THREE.Texture(srcEl);
+            fallbackTex.needsUpdate = true;
+            tempTextures.push(fallbackTex);
+            offscreen.setSourceTexture(fallbackTex);
+          }
+
+          for (const layer of projectState.layers) {
+            const layerTex = activePipeline?.getLayerSourceTexture(layer.id);
+            if (layerTex?.image) {
+              const clonedLayerTex = new THREE.Texture(layerTex.image);
+              clonedLayerTex.needsUpdate = true;
+              tempTextures.push(clonedLayerTex);
+              offscreen.setLayerSourceTexture(layer.id, clonedLayerTex);
+            }
+          }
+
+          ctx.updateProgress(50, 'Rendering offscreen frame', 'rendering');
+          await (ctx as { waitIfPaused?: () => Promise<void> }).waitIfPaused?.();
+
+          const mimeType = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+          const quality = format === 'jpeg' ? 0.95 : 1.0;
+          const blob = await offscreen.captureFrameBlob(timeMs, mimeType, quality);
+          const filename = `dithr-export-${Date.now()}.${format}`;
+          downloadBlob(blob, filename);
+          const downloadUrl = URL.createObjectURL(blob);
+
+          ctx.updateProgress(100, 'Completed', 'completed');
+          showToast(`Exported ${format.toUpperCase()}`);
+          return { downloadUrl, isObjectUrl: true };
+        } finally {
+          offscreen.dispose();
+          for (const tex of tempTextures) {
+            tex.dispose();
+          }
+        }
       },
     });
   };

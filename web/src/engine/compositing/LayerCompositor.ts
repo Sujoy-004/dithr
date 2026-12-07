@@ -269,6 +269,10 @@ export class LayerCompositor {
     return this.layers;
   }
 
+  getLayerSourceTexture(layerId: string): THREE.Texture | null {
+    return this.layerRuntimes.get(layerId)?.sourceTexture ?? null;
+  }
+
   setLayerSourceTexture(layerId: string, tex: THREE.Texture | null): void {
     let runtime = this.layerRuntimes.get(layerId);
     if (!runtime) {
