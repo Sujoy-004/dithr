@@ -6,7 +6,6 @@ import { exportRasterImage } from '../../export/imageExport';
 import { exportAsciiText } from '../../export/textExport';
 import { exportAsciiSvg } from '../../export/svgExport';
 import { exportThreeJsHtml } from '../../export/threejsExport';
-import ExportQueueDrawer from './ExportQueueDrawer';
 import ServerExportModal from '../modals/ServerExportModal';
 import ParameterSlider from '../ui/ParameterSlider';
 
@@ -386,8 +385,6 @@ export default function ExportDrawer() {
         onClose={() => setServerModalOpen(false)}
         defaultFormat={serverFormat}
       />
-
-      <ExportQueueDrawer />
     </div>
   );
 }

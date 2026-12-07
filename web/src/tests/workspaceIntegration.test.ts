@@ -138,7 +138,7 @@ describe('useWorkspaceShortcuts (D-21, T-03-13)', () => {
     const layerId = store.addLayer({ name: 'Target Layer' });
     const track = store.addTrack({
       layerId,
-      target: 'layer',
+      target: 'opacity',
       paramKey: 'opacity',
       keyframes: [],
     });
