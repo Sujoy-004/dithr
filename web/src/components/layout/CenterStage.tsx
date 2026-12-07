@@ -569,37 +569,8 @@ export default function CenterStage() {
     }
   }, [isComparisonActive, splitPosition, isHoldingCompare]);
 
-  // Hold-to-compare keyboard shortcut ('\') with input suppression (D-13, D-21)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== '\\' && e.code !== 'Backslash') return;
-      if (e.repeat) return;
-      if (isEditableShortcutTarget(e.target)) return;
-      useStudioStore.getState().setHoldingCompare(true);
-      syncRenderLoopRef.current?.();
-    };
-
-    const releaseHold = () => {
-      if (useStudioStore.getState().isHoldingCompare) {
-        useStudioStore.getState().setHoldingCompare(false);
-        syncRenderLoopRef.current?.();
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== '\\' && e.code !== 'Backslash') return;
-      releaseHold();
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', releaseHold);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', releaseHold);
-    };
-  }, []);
+  // Hold-to-compare ('\') is dispatched centrally via useWorkspaceShortcuts,
+  // which updates `isHoldingCompare` and triggers the effect above.
 
   useEffect(() => {
     if (!audioState.enabled || audioState.status !== 'live') {

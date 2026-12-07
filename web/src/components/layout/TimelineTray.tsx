@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown, ChevronUp, Pause, Play, Repeat } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import TimelinePanel, { formatTimecode } from '../panels/TimelinePanel';
@@ -7,9 +7,8 @@ import TimelinePanel, { formatTimecode } from '../panels/TimelinePanel';
  * Bottom-docked, collapsible keyframe timeline tray (D-09, D-10).
  *
  * Transport controls stay visible while collapsed; the ruler and track list
- * expand above the status footer. Global Space toggles timeline playback and
- * Delete/Backspace removes the selected keyframe diamond (UI-SPEC shortcuts),
- * both suppressed while typing in a field.
+ * expand above the status footer. Global Space and Delete/Backspace shortcuts
+ * are handled centrally by `useWorkspaceShortcuts`.
  */
 export default function TimelineTray() {
   // Collapsed by default so the existing viewport HUD and the full frame stay
@@ -22,37 +21,6 @@ export default function TimelineTray() {
   const setLoop = useStudioStore((s) => s.setLoop);
   const setFps = useStudioStore((s) => s.setFps);
   const selectedKeyframeId = useStudioStore((s) => s.selectedKeyframeId);
-
-  useEffect(() => {
-    const isTypingTarget = (target: EventTarget | null): boolean => {
-      const el = target as HTMLElement | null;
-      if (!el) return false;
-      if (el.isContentEditable) return true;
-      const tag = el.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        useStudioStore.getState().toggleTimelinePlay();
-        return;
-      }
-
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const id = useStudioStore.getState().selectedKeyframeId;
-        if (id) {
-          e.preventDefault();
-          useStudioStore.getState().removeKeyframe(id);
-        }
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const durationMs = timeline?.durationMs && timeline.durationMs > 0 ? timeline.durationMs : 5000;
   const currentTimeMs = timeline?.currentTimeMs ?? 0;
