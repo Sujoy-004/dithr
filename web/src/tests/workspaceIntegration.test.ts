@@ -418,7 +418,7 @@ describe('Phase 3 End-to-End Workspace Integration (WORK-01..07, D-01..22)', () 
       [track!],
       500,
       null,
-      { bass: 0.5, mid: 0.2, treble: 0.1, rms: 0.3 },
+      { bass: 0.5, mid: 0.2, treble: 0.1 },
       {
         writeUniforms: false,
         getAudioModulation: () => ({
