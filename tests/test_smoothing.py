@@ -295,10 +295,12 @@ def test_smoothing_state_stays_bounded():
     for i in range(50):
         sm.smooth(_gray(i * 5, size))
     # Retains at most one previous frame state of the frame's size.
+    assert sm._prev is not None
     assert len(sm._prev) == size
     assert isinstance(sm.smoothed_frames, int)   # scalar counter, not history
     state_len = len(sm._prev)
     sm.smooth(_gray(200, size))
+    assert sm._prev is not None
     assert len(sm._prev) == state_len == size
 
 
@@ -403,6 +405,8 @@ def test_blend_rows_are_a_view_of_the_same_table():
     from src.smoothing import TemporalSmoother as _Smoother
 
     smoother = _Smoother(_Config(smoothing=0.3))
+    assert smoother._blend_rows is not None
+    assert smoother._blend_table is not None
     assert len(smoother._blend_rows) == 256
     for previous in range(256):
         assert smoother._blend_rows[previous] == (

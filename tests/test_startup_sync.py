@@ -14,12 +14,14 @@ source preserves media time, so switching can never introduce a scheduling step.
 """
 
 import io
+import subprocess
+from typing import cast
 
 import pytest
 
 from src.audio import AudioPlayer, FFplayPlaybackError
 from src.config import Config
-from src.framesel import FrameSelector
+from src.framesel import DropStats, FrameSelector
 from src.main import run
 from src.renderer import RGBAsciiRenderer
 from src.sync import PlaybackTimeline
@@ -165,8 +167,8 @@ class FakeProc:
         return self._exit_code
 
 
-def _audio(ft, exited=False, exit_code=0, position=None, die_at=None):
-    """A real AudioPlayer on the fake clock, with a scriptable FFplay process.
+def _audio_with_proc(ft, exited=False, exit_code=0, position=None, die_at=None):
+    """A real AudioPlayer on the fake clock, returning ``(player, proc)``.
 
     ``position`` seeds a status line so the media clock is readable; without it
     FFplay's clock never becomes valid, which is the "not ready in time" case.
@@ -175,11 +177,24 @@ def _audio(ft, exited=False, exit_code=0, position=None, die_at=None):
     """
     player = AudioPlayer(ffplay="ffplay", now=ft.now, sleep_fn=ft.sleep)
     player.launched_at = ft.t
-    player._process = FakeProc(exited=exited, exit_code=exit_code,
-                               die_at=die_at, now=ft.now,
-                               die_exit_code=exit_code)
+    proc = FakeProc(
+        exited=exited,
+        exit_code=exit_code,
+        die_at=die_at,
+        now=ft.now,
+        die_exit_code=exit_code,
+    )
+    player._process = cast(subprocess.Popen[bytes], proc)
     if position is not None:
         player._read_stats(io.BytesIO(f"{position:8.3f} M-A:  0.000\r".encode()))
+    return player, proc
+
+
+def _audio(ft, exited=False, exit_code=0, position=None, die_at=None):
+    """A real AudioPlayer on the fake clock, with a scriptable FFplay process."""
+    player, _ = _audio_with_proc(
+        ft, exited=exited, exit_code=exit_code, position=position, die_at=die_at
+    )
     return player
 
 
@@ -187,25 +202,25 @@ def _play(ft, reader, audio=None, fps=30, config=None, timeline=None, clock=None
     """Run the real playback loop and return (clock, stats, terminal)."""
     config = config or Config(enable_color=False, fps=1000)
     clock = clock or FrameClock(fps, now=ft.now, sleep_fn=ft.sleep)
-    box = {}
+    box: dict[str, DropStats] = {}
     terminal = FakeTerminal()
     real = FrameSelector
 
-    class Capturing(real):
+    class Capturing(FrameSelector):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             box["stats"] = self.stats
 
     import src.main as main_module
 
-    main_module.FrameSelector = Capturing
+    setattr(main_module, "FrameSelector", Capturing)
     try:
         run(
             reader, RGBAsciiRenderer(config), terminal, clock, config,
             audio, timeline,
         )
     finally:
-        main_module.FrameSelector = real
+        setattr(main_module, "FrameSelector", real)
     return clock, box["stats"], terminal
 
 
@@ -359,7 +374,8 @@ def test_delayed_ffplay_startup_does_not_fast_forward_the_video():
     assert stats.rendered == 30
     # It became readable mid-run, claiming far more audio than the video has
     # shown -- and it changed nothing.
-    assert audio.media_position() > 5.0
+    pos = audio.media_position()
+    assert pos is not None and pos > 5.0
     assert clock.media_time() is None
 
 
@@ -437,13 +453,13 @@ def test_adoption_declines_a_clock_that_is_not_readable_yet():
 
 def test_ffplay_exit_abandons_the_stale_audio_clock():
     ft = FakeTime()
-    audio = _audio(ft, position=0.0)
+    audio, proc = _audio_with_proc(ft, position=0.0)
     clock = FrameClock(30, now=ft.now, sleep_fn=ft.sleep)
     clock.start(1000.0)
     clock.set_media_clock(audio.media_position)
     assert clock.adopt_media_clock() is True
 
-    audio._process._exited = True
+    proc._exited = True
 
     assert clock.media_time() is None
     assert clock.clock_source == FALLBACK_AFTER_AUDIO_FAILURE
@@ -451,14 +467,14 @@ def test_ffplay_exit_abandons_the_stale_audio_clock():
 
 def test_fallback_continues_on_the_monotonic_basis():
     ft = FakeTime()
-    audio = _audio(ft, position=0.0)
+    audio, proc = _audio_with_proc(ft, position=0.0)
     clock = FrameClock(30, now=ft.now, sleep_fn=ft.sleep)
     clock.start(1000.0)
     clock.set_media_clock(audio.media_position)
     clock.adopt_media_clock()
 
     ft.t = 1005.0
-    audio._process._exited = True
+    proc._exited = True
     clock.media_time()  # performs the transition
 
     # Deadlines keep advancing on the monotonic basis.
@@ -488,7 +504,7 @@ def test_switching_to_the_monotonic_basis_preserves_media_time():
     value the audio clock reported is what makes that true.
     """
     ft = FakeTime()
-    audio = _audio(ft, position=0.0)
+    audio, proc = _audio_with_proc(ft, position=0.0)
     clock = FrameClock(30, now=ft.now, sleep_fn=ft.sleep)
     clock.start(1000.0)
     clock.set_media_clock(audio.media_position)
@@ -501,9 +517,10 @@ def test_switching_to_the_monotonic_basis_preserves_media_time():
 
     ft.t = 1012.400
     expected = audio.media_position()  # 12.400 -- still alive at this instant
+    assert expected is not None
     assert expected == pytest.approx(12.400)
 
-    audio._process._exited = True
+    proc._exited = True
     assert clock.media_time() is None
 
     after = ft.now() - clock.start_time
@@ -517,14 +534,14 @@ def test_switching_to_the_monotonic_basis_preserves_media_time():
 
 def test_monotonic_media_time_keeps_advancing_after_the_fallback():
     ft = FakeTime()
-    audio = _audio(ft, position=0.0)
+    audio, proc = _audio_with_proc(ft, position=0.0)
     clock = FrameClock(30, now=ft.now, sleep_fn=ft.sleep)
     clock.start(1000.0)
     clock.set_media_clock(audio.media_position)
     clock.adopt_media_clock()
 
     ft.t = 1004.0
-    audio._process._exited = True
+    proc._exited = True
     clock.media_time()
 
     ft.t = 1005.0
@@ -550,12 +567,12 @@ def test_debug_clock_source_reports_the_actual_source(capsys):
 
 def test_debug_clock_source_follows_a_fallback(capsys):
     ft = FakeTime()
-    audio = _audio(ft, position=0.0)
+    audio, proc = _audio_with_proc(ft, position=0.0)
     clock = FrameClock(30, now=ft.now, sleep_fn=ft.sleep)
     clock.start(1000.0)
     clock.set_media_clock(audio.media_position)
     clock.adopt_media_clock()
-    audio._process._exited = True
+    proc._exited = True
     clock.media_time()
 
     from src.main import _report_sync

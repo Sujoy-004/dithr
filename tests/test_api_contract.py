@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import os
-import pytest
-from fastapi.testclient import TestClient
-from hypothesis import HealthCheck, given, settings, strategies as st
-import schemathesis
 
+import pytest
+import schemathesis
+from fastapi.testclient import TestClient
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from schemathesis.checks import (
+    content_type_conformance,
+    response_schema_conformance,
+    status_code_conformance,
+)
+
+from src.api.jobs import ExportJobManager
 from src.api.limiter import limiter
 from src.api.main import app
-from src.api.jobs import ExportJobManager
 
 client = TestClient(app)
 schema = schemathesis.openapi.from_asgi("/openapi.json", app)
@@ -48,9 +55,9 @@ def check_not_unhandled_server_error(ctx, response, case):
 
 
 CONTRACT_CHECKS = (
-    schemathesis.checks.status_code_conformance,
-    schemathesis.checks.content_type_conformance,
-    schemathesis.checks.response_schema_conformance,
+    status_code_conformance,
+    content_type_conformance,
+    response_schema_conformance,
     check_not_unhandled_server_error,
 )
 
@@ -71,7 +78,9 @@ def test_api_openapi_contract(case):
     case.validate_response(response, checks=CONTRACT_CHECKS)
 
 
-@given(job_id_suffix=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-", min_size=1, max_size=36))
+@given(
+    job_id_suffix=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-", min_size=1, max_size=36)
+)
 @settings(max_examples=25, deadline=None)
 def test_export_cancellation_idempotency_property(job_id_suffix: str):
     """Hypothesis property test verifying cancellation idempotency on arbitrary or non-existent job IDs.
@@ -83,11 +92,15 @@ def test_export_cancellation_idempotency_property(job_id_suffix: str):
 
     # First cancel request
     resp1 = client.post(f"/api/export/{job_id}/cancel")
-    assert resp1.status_code in (200, 401, 404), f"Unexpected status {resp1.status_code}: {resp1.text}"
+    assert resp1.status_code in (200, 401, 404), (
+        f"Unexpected status {resp1.status_code}: {resp1.text}"
+    )
 
     # Second cancel request on same ID must be idempotent
     resp2 = client.post(f"/api/export/{job_id}/cancel")
-    assert resp2.status_code in (200, 401, 404), f"Idempotency failed: {resp2.status_code}: {resp2.text}"
+    assert resp2.status_code in (200, 401, 404), (
+        f"Idempotency failed: {resp2.status_code}: {resp2.text}"
+    )
 
 
 def test_concurrent_active_job_cancellation_idempotency():

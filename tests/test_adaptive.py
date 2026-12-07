@@ -14,6 +14,7 @@ from src.adaptive import (
     QualityController,
     apply_level,
 )
+from src.timing import FrameClock
 
 
 def drive(controller, work_list, budget=0.1):
@@ -445,7 +446,8 @@ def test_scheduling_is_identical_with_and_without_adaptive_quality():
     # a 200ms variable-rate frame are overloaded by very different amounts.
     cases = [(None, 0.05), (_vfr_timestamps(120), 0.25)]
     for stamps, cost in cases:
-        on, off = [], []
+        on: list[FrameClock] = []
+        off: list[FrameClock] = []
         heavy_on = _drive_loop(120, cost, True, timestamps=stamps,
                                clock_out=on, enable_color=True)
         heavy_off = _drive_loop(120, cost, False, timestamps=stamps,
