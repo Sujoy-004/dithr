@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Boxes, Download, FileImage, FileText, Film } from 'lucide-react';
+import { Boxes, Download, FileImage, FileText, Film, ListOrdered } from 'lucide-react';
 import { getActivePipeline, useStudioStore } from '../../store/useStudioStore';
 import { TIER_CONFIGS } from '../../engine/capabilities';
 import { exportRasterImage } from '../../export/imageExport';
 import { exportAsciiText } from '../../export/textExport';
 import { exportAsciiSvg } from '../../export/svgExport';
 import { exportThreeJsHtml } from '../../export/threejsExport';
+import ExportQueueDrawer from './ExportQueueDrawer';
 import ServerExportModal from '../modals/ServerExportModal';
 import ParameterSlider from '../ui/ParameterSlider';
 
@@ -23,6 +24,10 @@ export default function ExportDrawer() {
   const ascii = useStudioStore((s) => s.ascii);
   const dimensions = useStudioStore((s) => s.dimensions);
   const activeTier = useStudioStore((s) => s.activeTier);
+  const queueJobs = useStudioStore((s) => s.queueJobs);
+  const isQueueDrawerOpen = useStudioStore((s) => s.isQueueDrawerOpen);
+  const setQueueDrawerOpen = useStudioStore((s) => s.setQueueDrawerOpen);
+  const enqueueJob = useStudioStore((s) => s.enqueueJob);
 
   const [activeTab, setActiveTab] = useState<ExportTab>('image');
 
@@ -73,22 +78,26 @@ export default function ExportDrawer() {
     window.setTimeout(() => setToastMsg(''), 3000);
   };
 
-  const handleRaster = async (format: 'png' | 'jpeg') => {
+  const handleRaster = (format: 'png' | 'jpeg') => {
     const canvas = getCanvas();
     if (!canvas) return;
-    setBusy(true);
-    setProgressMsg(`Exporting ${format.toUpperCase()}...`);
-    try {
-      getActivePipeline()?.render(useStudioStore.getState().playbackTime || 0);
-      await exportRasterImage(canvas, format);
-      showToast(`Exported ${format.toUpperCase()}`);
-    } catch (err) {
-      console.error(err);
-      showToast(`Failed to export ${format.toUpperCase()}. Retry or switch tier.`);
-    } finally {
-      setBusy(false);
-      setProgressMsg('');
-    }
+    const width = dimensions?.width ?? canvas.width;
+    const height = dimensions?.height ?? canvas.height;
+    setQueueDrawerOpen(true);
+    enqueueJob({
+      name: `dithr-export.${format}`,
+      format,
+      target: 'client',
+      resolution: { width, height },
+      execute: async (ctx) => {
+        ctx.updateProgress(25, 'Rendering GPU frame', 'rendering');
+        getActivePipeline()?.render(useStudioStore.getState().playbackTime || 0);
+        await exportRasterImage(canvas, format);
+        ctx.updateProgress(100, 'Completed', 'completed');
+        showToast(`Exported ${format.toUpperCase()}`);
+        return { downloadUrl: '', isObjectUrl: false };
+      },
+    });
   };
 
   const handleText = async () => {
@@ -336,9 +345,19 @@ export default function ExportDrawer() {
       )}
 
       {hasMedia && (
-        <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-dim">
-          <Download size={10} aria-hidden />
-          <span>on-device · local GPU</span>
+        <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-dim">
+          <div className="flex items-center gap-1">
+            <Download size={10} aria-hidden />
+            <span>on-device · local GPU</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQueueDrawerOpen(!isQueueDrawerOpen)}
+            className="flex items-center gap-1 border border-hairline bg-raised px-2 py-0.5 text-[10px] text-highlight hover:border-border-strong hover:bg-active"
+          >
+            <ListOrdered size={10} aria-hidden />
+            <span>Queue ({queueJobs.length})</span>
+          </button>
         </div>
       )}
 
@@ -367,6 +386,8 @@ export default function ExportDrawer() {
         onClose={() => setServerModalOpen(false)}
         defaultFormat={serverFormat}
       />
+
+      <ExportQueueDrawer />
     </div>
   );
 }

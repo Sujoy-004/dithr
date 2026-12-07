@@ -72,6 +72,7 @@ function createBaseSnapshot(): ExportProjectSnapshot {
         effectId: 'ascii',
         enabled: true,
         intensity: 1,
+        blendMode: 'normal',
         parameters: {
           cellScale: 10,
           charSpacing: 2,

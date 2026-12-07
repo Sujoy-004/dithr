@@ -11,7 +11,8 @@
 import type * as THREE from 'three/webgpu';
 import { StudioPipeline } from '../Pipeline';
 import type { QualityTier } from '../capabilities';
-import { evaluateTimelineAtTime } from '../timeline/KeyframeEvaluator';
+import { evaluateAllTracks } from '../timeline/KeyframeEvaluator';
+import { normalizeKeyframeTracks } from '../../types/timeline';
 import type {
   ActiveEffectPass,
   AsciiSettings,
@@ -280,8 +281,9 @@ export class OffscreenExportPipeline {
       const layerMap = new Map(
         this.projectState.layers.map((l) => [l.id, l])
       );
-      evaluateTimelineAtTime(tracks, timeMs, undefined, pipeline, {
-        getLayer: (id) => layerMap.get(id),
+      const normalizedTracks = normalizeKeyframeTracks(tracks);
+      evaluateAllTracks(normalizedTracks, timeMs, pipeline, undefined, {
+        getLayer: (id: string) => layerMap.get(id),
         writeUniforms: true,
       });
 

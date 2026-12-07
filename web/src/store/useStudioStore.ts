@@ -54,6 +54,8 @@ import {
   DEFAULT_TONE,
   STUDIO_THEME_ORDER,
 } from './defaults';
+import type { EnqueueExportJobConfig, ExportJob } from '../export/queue/types';
+import { exportQueueManager } from '../export/queue/ExportQueueManager';
 import { BUILTIN_STUDIO_PRESETS } from './studioPresets';
 
 export {
@@ -245,6 +247,15 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   setThreeDAutoRotate: (autoRotate: boolean) => void;
   setThreeDAutoRotateSpeed: (speed: number) => void;
   resetThreeDCamera: () => void;
+
+  // Export Queue Slice (D-17, D-18, D-19, WORK-07)
+  queueJobs: ExportJob[];
+  isQueueDrawerOpen: boolean;
+  enqueueJob: (jobConfig: EnqueueExportJobConfig) => ExportJob;
+  cancelJob: (id: string) => Promise<void>;
+  removeJob: (id: string) => void;
+  clearCompletedJobs: () => void;
+  setQueueDrawerOpen: (open: boolean) => void;
 }
 
 export const DEFAULT_EFFECT_PARAMS: EffectParams = {
@@ -1586,7 +1597,33 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   setMedia: (media) => set(media),
   setDimensions: (dimensions) => set({ dimensions }),
+
+  // Export Queue Slice (D-17, D-18, D-19, WORK-07)
+  queueJobs: exportQueueManager.getJobs(),
+  isQueueDrawerOpen: false,
+  enqueueJob: (jobConfig) => {
+    const job = exportQueueManager.enqueue(jobConfig);
+    set({ queueJobs: exportQueueManager.getJobs() });
+    return job;
+  },
+  cancelJob: async (id) => {
+    await exportQueueManager.cancelJob(id);
+    set({ queueJobs: exportQueueManager.getJobs() });
+  },
+  removeJob: (id) => {
+    exportQueueManager.removeJob(id);
+    set({ queueJobs: exportQueueManager.getJobs() });
+  },
+  clearCompletedJobs: () => {
+    exportQueueManager.clearCompletedJobs();
+    set({ queueJobs: exportQueueManager.getJobs() });
+  },
+  setQueueDrawerOpen: (open) => set({ isQueueDrawerOpen: open }),
 }));
+
+exportQueueManager.subscribe((jobs) => {
+  useStudioStore.setState({ queueJobs: jobs });
+});
 
 function stopWebcamInternal(
   set: (partial: Partial<StudioState>) => void,

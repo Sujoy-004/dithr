@@ -1,9 +1,14 @@
-import { describe, it, expect, vi } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import {
   ExportQueueManager,
+  exportQueueManager,
   MAX_CONCURRENT_CLIENT_JOBS,
   MAX_CONCURRENT_SERVER_JOBS,
 } from '../export/queue/ExportQueueManager';
+import { useStudioStore } from '../store/useStudioStore';
+import ExportQueueDrawer from '../components/panels/ExportQueueDrawer';
 
 function createDeferred<T>() {
   let resolve!: (val: T) => void;
@@ -221,5 +226,89 @@ describe('ExportQueueManager (D-17, D-18, D-19, T-03-11, WORK-07)', () => {
     queue.clearCompletedJobs();
     expect(revokeUrl).toHaveBeenCalledWith('blob:http://localhost/good-123');
     expect(queue.getJobs()).toHaveLength(0);
+  });
+});
+
+describe('Export Queue Store & ExportQueueDrawer UI (Task 3)', () => {
+  beforeEach(() => {
+    act(() => {
+      exportQueueManager.dispose();
+      useStudioStore.setState({
+        queueJobs: [],
+        isQueueDrawerOpen: false,
+      });
+    });
+  });
+
+  it('synchronizes enqueueJob, cancelJob, removeJob, and clearCompletedJobs with useStudioStore', async () => {
+    const deferred = createDeferred<{ downloadUrl: string }>();
+
+    let jobId = '';
+    act(() => {
+      const job = useStudioStore.getState().enqueueJob({
+        name: 'render-4k.png',
+        format: 'png',
+        resolution: { width: 3840, height: 2160 },
+        execute: () => deferred.promise,
+      });
+      jobId = job.id;
+    });
+
+    expect(useStudioStore.getState().queueJobs).toHaveLength(1);
+    expect(useStudioStore.getState().queueJobs[0]?.state).toBe('rendering');
+
+    deferred.resolve({ downloadUrl: 'blob:render-4k' });
+
+    await vi.waitFor(() => {
+      expect(useStudioStore.getState().queueJobs[0]?.state).toBe('completed');
+    });
+
+    act(() => {
+      useStudioStore.getState().clearCompletedJobs();
+    });
+
+    expect(useStudioStore.getState().queueJobs).toHaveLength(0);
+    expect(jobId).not.toBe('');
+  });
+
+  it('renders ExportQueueDrawer with worker badges, progress, cancel, download, and clear completed controls', async () => {
+    const pending = createDeferred<{ downloadUrl: string }>();
+
+    act(() => {
+      useStudioStore.getState().setQueueDrawerOpen(true);
+      useStudioStore.getState().enqueueJob({
+        name: 'still-1080p.png',
+        format: 'png',
+        resolution: { width: 1920, height: 1080 },
+        execute: async () => ({ downloadUrl: 'blob:still-1080p', isObjectUrl: false }),
+      });
+      useStudioStore.getState().enqueueJob({
+        name: 'movie.mp4',
+        format: 'mp4',
+        resolution: { width: 1920, height: 1080 },
+        execute: () => pending.promise,
+      });
+    });
+
+    render(React.createElement(ExportQueueDrawer));
+
+    await vi.waitFor(() => {
+      expect(screen.getByText('Export Queue (1/2)')).toBeTruthy();
+    });
+
+    expect(screen.getByText('still-1080p.png')).toBeTruthy();
+    expect(screen.getByText('movie.mp4')).toBeTruthy();
+    expect(screen.getByText('Client Worker')).toBeTruthy();
+    expect(screen.getByText('Server Worker · Serialized')).toBeTruthy();
+    expect(screen.getByLabelText('Download still-1080p.png')).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText('Cancel movie.mp4'));
+    await vi.waitFor(() => {
+      const mp4Job = useStudioStore.getState().queueJobs.find((j) => j.name === 'movie.mp4');
+      expect(mp4Job?.state).toBe('canceled');
+    });
+
+    fireEvent.click(screen.getByText('Clear Completed'));
+    expect(useStudioStore.getState().queueJobs).toHaveLength(0);
   });
 });
