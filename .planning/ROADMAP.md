@@ -20,7 +20,7 @@
 
 - [x] **Phase 1: Reliability & Performance Foundation** (5/5 plans) — completed 2026-11-22
 - [x] **Phase 2: Shader Engine 2.0 & Advanced FX** - Composable TSL multi-effect pass pipeline, corrected Rec. 601/709 color math, Web Audio FFT audio reactivity, advanced CRT/VHS analog emulation, and 3D ASCII point cloud rendering. (completed 2026-11-23)
-- [ ] **Phase 3: Creative Workspace & Export Studio** - Non-destructive Undo/Redo history stack, session crash recovery, multi-layer composition, keyframe parameter timeline, before/after split view, and preview-faithful export queue.
+- [x] **Phase 3: Creative Workspace & Export Studio** - Non-destructive Undo/Redo history stack, session crash recovery, multi-layer composition, keyframe parameter timeline, before/after split view, and preview-faithful export queue. (completed 2026-12-07)
 - [ ] **Phase 4: Persistence, Community & Distribution** - Named projects in IndexedDB (`idb`) with autosave, compressed URL hash preset sharing (`lz-string`), optional Neon PostgreSQL cloud sync, and embeddable web component package.
 
 ## Phase Details
@@ -95,7 +95,7 @@ Plans:
   4. User can set and animate parameter keyframes along an interactive timeline with smooth linear and eased parameter interpolation.
   5. User can view a split-screen or swipeable before/after comparison between raw media and retro-processed canvas output.
   6. Exported high-resolution media matches the canvas HUD preview exactly across dimensions, aspect ratios, fonts, and colors, managed via a non-blocking export queue with pause/resume controls.
-**Plans:** 8/8 plans executed (7 executed, 1 gap closure)
+**Plans:** 8/8 plans complete (7 executed, 1 gap closure)
 
 Plans:
 **Wave 1**
@@ -147,7 +147,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Reliability & Performance Foundation | 5/5 | Planning complete | - |
 | 2. Shader Engine 2.0 & Advanced FX | 6/6 | Complete    | 2026-11-23 |
-| 3. Creative Workspace & Export Studio | 8/8 | Planning complete | - |
+| 3. Creative Workspace & Export Studio | 8/8 | Complete    | 2026-12-07 |
 | 4. Persistence, Community & Distribution | 0/0 | Not started | - |
 
 ---
