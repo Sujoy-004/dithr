@@ -139,6 +139,8 @@ class FakeProc:
 
     def __init__(self, exited=False, exit_code=0, die_at=None, now=None,
                  die_exit_code=1):
+        if die_at is not None and now is None:
+            raise ValueError("now callback is required when die_at is set")
         self._exited = exited
         self._exit_code = exit_code
         self._die_at = die_at
@@ -148,9 +150,11 @@ class FakeProc:
         self.killed = 0
 
     def poll(self):
-        if not self._exited and self._die_at is not None and self._now() >= self._die_at:
-            self._exited = True
-            self._exit_code = self._die_exit_code
+        if not self._exited and self._die_at is not None:
+            assert self._now is not None, "now callback is required when die_at is set"
+            if self._now() >= self._die_at:
+                self._exited = True
+                self._exit_code = self._die_exit_code
         return None if not self._exited else self._exit_code
 
     def terminate(self):

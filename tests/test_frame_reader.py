@@ -282,6 +282,7 @@ def test_close_terminates_reaps_and_closes_streams(tmp_path, monkeypatch):
     assert proc.terminated == 1
     assert proc.reaped >= 1        # reaped, so no zombie is left behind
     assert proc.stdout.closed      # stdout released
+    assert proc.stderr_file is not None
     assert proc.stderr_file.closed  # captured log released
     reader.close()                 # idempotent
     assert proc.terminated == 1
@@ -303,6 +304,7 @@ def test_close_survives_terminate_error(tmp_path, monkeypatch):
     )
     reader.close()
     assert proc.stdout.closed
+    assert proc.stderr_file is not None
     assert proc.stderr_file.closed
 
 
