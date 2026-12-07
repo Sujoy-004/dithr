@@ -1,4 +1,10 @@
-import { describe, it, expect, vi } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import ExportDrawer from '../components/panels/ExportDrawer';
+import { useStudioStore, registerPipeline } from '../store/useStudioStore';
+import { exportQueueManager } from '../export/queue/ExportQueueManager';
+import * as downloadModule from '../export/download';
 import {
   OffscreenExportPipeline,
   computeGridDimensions,
@@ -265,5 +271,95 @@ describe('OffscreenExportPipeline & 1:1 Preview Parity (D-15, D-16, D-19, WORK-0
     ).rejects.toThrow('Simulated GPU context loss');
 
     expect(mockPipeline.dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ExportDrawer offscreen raster export wiring (WORK-06)', () => {
+  beforeEach(() => {
+    exportQueueManager.dispose();
+    registerPipeline(null);
+    useStudioStore.setState({
+      queueJobs: [],
+      isQueueDrawerOpen: false,
+    });
+  });
+
+  afterEach(() => {
+    exportQueueManager.dispose();
+    registerPipeline(null);
+    vi.restoreAllMocks();
+  });
+
+  it('enqueues Export PNG through OffscreenExportPipeline without calling live viewport pipeline.render()', async () => {
+    const mockViewportPipeline = {
+      render: vi.fn(),
+      getSourceTexture: vi.fn(() => ({
+        image: { width: 1920, height: 1080 },
+      })),
+      getLayerSourceTexture: vi.fn(() => null),
+    };
+    registerPipeline(mockViewportPipeline as unknown as StudioPipeline);
+
+    useStudioStore.setState({
+      mediaType: 'image',
+      mediaUrl: 'blob:source-image',
+      dimensions: { width: 1920, height: 1080 },
+      activeTier: 'high',
+      playbackTime: 1.25,
+    });
+
+    const initSpy = vi
+      .spyOn(OffscreenExportPipeline.prototype, 'init')
+      .mockResolvedValue(undefined);
+    const setSourceSpy = vi
+      .spyOn(OffscreenExportPipeline.prototype, 'setSourceTexture')
+      .mockImplementation(() => {});
+    const fakeBlob = new Blob(['png-bytes'], { type: 'image/png' });
+    const captureSpy = vi
+      .spyOn(OffscreenExportPipeline.prototype, 'captureFrameBlob')
+      .mockResolvedValue(fakeBlob);
+    const disposeSpy = vi
+      .spyOn(OffscreenExportPipeline.prototype, 'dispose')
+      .mockImplementation(() => {});
+    const downloadSpy = vi
+      .spyOn(downloadModule, 'downloadBlob')
+      .mockImplementation(() => {});
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:exported-png');
+
+    render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement('canvas', {
+          'aria-label': 'Media viewport canvas',
+          width: 800,
+          height: 600,
+        }),
+        React.createElement(ExportDrawer)
+      )
+    );
+
+    fireEvent.click(screen.getByText('Export PNG'));
+
+    await vi.waitFor(() => {
+      const jobs = useStudioStore.getState().queueJobs;
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]?.state).toBe('completed');
+    });
+
+    expect(initSpy).toHaveBeenCalledTimes(1);
+    expect(setSourceSpy).toHaveBeenCalledTimes(1);
+    expect(captureSpy).toHaveBeenCalledWith(1250, 'image/png', 1.0);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(downloadSpy).toHaveBeenCalledWith(
+      fakeBlob,
+      expect.stringMatching(/^dithr-export-\d+\.png$/)
+    );
+    expect(mockViewportPipeline.render).not.toHaveBeenCalled();
+
+    const completedJob = useStudioStore.getState().queueJobs[0];
+    expect(completedJob?.resolution).toEqual({ width: 1920, height: 1080 });
+    expect(completedJob?.isObjectUrl).toBe(true);
+    expect(completedJob?.downloadUrl).toBe('blob:exported-png');
   });
 });

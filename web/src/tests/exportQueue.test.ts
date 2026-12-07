@@ -227,6 +227,118 @@ describe('ExportQueueManager (D-17, D-18, D-19, T-03-11, WORK-07)', () => {
     expect(revokeUrl).toHaveBeenCalledWith('blob:http://localhost/good-123');
     expect(queue.getJobs()).toHaveLength(0);
   });
+
+  it('pauses a pending job so schedule() skips it until resumeJob() restores execution', async () => {
+    const queue = new ExportQueueManager({ maxClientJobs: 1 });
+    const d1 = createDeferred<{ downloadUrl: string }>();
+    const d2 = createDeferred<{ downloadUrl: string }>();
+    let j2Started = false;
+
+    const j1 = queue.enqueue({
+      name: 'first.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: () => d1.promise,
+    });
+    const j2 = queue.enqueue({
+      name: 'second.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: () => {
+        j2Started = true;
+        return d2.promise;
+      },
+    });
+
+    expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('pending');
+    queue.pauseJob(j2.id);
+    expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('paused');
+    expect(queue.getJobs().find((j) => j.id === j2.id)?.stageLabel).toBe('Paused');
+
+    d1.resolve({ downloadUrl: 'blob:first' });
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === j1.id)?.state).toBe('completed');
+    });
+
+    expect(j2Started).toBe(false);
+    expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('paused');
+    expect(queue.getActiveCounts()).toEqual({ client: 0, server: 0 });
+
+    queue.resumeJob(j2.id);
+    expect(j2Started).toBe(true);
+    d2.resolve({ downloadUrl: 'blob:second' });
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === j2.id)?.state).toBe('completed');
+    });
+  });
+
+  it('pauses an active rendering job at ctx.waitIfPaused() until resumeJob() unblocks it', async () => {
+    const queue = new ExportQueueManager();
+    const step1 = createDeferred<void>();
+    let pastPauseGate = false;
+
+    const job = queue.enqueue({
+      name: 'coop.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: async (ctx) => {
+        ctx.updateProgress(25, 'Preparing');
+        await step1.promise;
+        await ctx.waitIfPaused();
+        pastPauseGate = true;
+        return { downloadUrl: 'blob:coop' };
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === job.id)?.progress).toBe(25);
+    });
+
+    queue.pauseJob(job.id);
+    expect(queue.getJobs().find((j) => j.id === job.id)?.state).toBe('paused');
+
+    step1.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(pastPauseGate).toBe(false);
+    expect(queue.getJobs().find((j) => j.id === job.id)?.state).toBe('paused');
+
+    queue.resumeJob(job.id);
+    await vi.waitFor(() => {
+      expect(queue.getJobs().find((j) => j.id === job.id)?.state).toBe('completed');
+    });
+    expect(pastPauseGate).toBe(true);
+  });
+
+  it('cancelJob on a paused active job unblocks waitIfPaused() and transitions to canceled', async () => {
+    const queue = new ExportQueueManager();
+    const step1 = createDeferred<void>();
+    let unblocked = false;
+
+    const job = queue.enqueue({
+      name: 'cancel-paused.png',
+      format: 'png',
+      resolution: { width: 1920, height: 1080 },
+      execute: async (ctx) => {
+        await step1.promise;
+        await ctx.waitIfPaused();
+        unblocked = true;
+        return { downloadUrl: 'blob:never' };
+      },
+    });
+
+    queue.pauseJob(job.id);
+    step1.resolve();
+    await Promise.resolve();
+    expect(unblocked).toBe(false);
+
+    await queue.cancelJob(job.id);
+    await vi.waitFor(() => {
+      expect(unblocked).toBe(true);
+    });
+    expect(queue.getJobs().find((j) => j.id === job.id)?.state).toBe('canceled');
+    expect(queue.getActiveCounts()).toEqual({ client: 0, server: 0 });
+  });
 });
 
 describe('Export Queue Store & ExportQueueDrawer UI (Task 3)', () => {
@@ -310,5 +422,44 @@ describe('Export Queue Store & ExportQueueDrawer UI (Task 3)', () => {
 
     fireEvent.click(screen.getByText('Clear Completed'));
     expect(useStudioStore.getState().queueJobs).toHaveLength(0);
+  });
+
+  it('renders Pause and Resume buttons and Paused badge for queue jobs (WORK-07)', async () => {
+    const deferred = createDeferred<{ downloadUrl: string }>();
+
+    act(() => {
+      useStudioStore.getState().setQueueDrawerOpen(true);
+      useStudioStore.getState().enqueueJob({
+        name: 'pausable.png',
+        format: 'png',
+        resolution: { width: 1920, height: 1080 },
+        execute: () => deferred.promise,
+      });
+    });
+
+    render(React.createElement(ExportQueueDrawer));
+
+    const pauseBtn = screen.getByLabelText('Pause pausable.png');
+    expect(pauseBtn).toBeTruthy();
+
+    fireEvent.click(pauseBtn);
+
+    await vi.waitFor(() => {
+      expect(screen.getByLabelText('Resume pausable.png')).toBeTruthy();
+      expect(screen.getAllByText('Paused').length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.queryByLabelText('Pause pausable.png')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Resume pausable.png'));
+
+    await vi.waitFor(() => {
+      expect(screen.getByLabelText('Pause pausable.png')).toBeTruthy();
+    });
+    expect(screen.queryByLabelText('Resume pausable.png')).toBeNull();
+
+    deferred.resolve({ downloadUrl: 'blob:pausable' });
+    await vi.waitFor(() => {
+      expect(useStudioStore.getState().queueJobs[0]?.state).toBe('completed');
+    });
   });
 });
