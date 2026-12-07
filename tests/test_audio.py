@@ -5,6 +5,8 @@ command construction, lifecycle, and cleanup can be verified deterministically.
 """
 
 import subprocess
+from collections.abc import Sequence
+from typing import TypedDict
 from unittest import mock
 
 import pytest
@@ -40,11 +42,16 @@ class FakeProc:
         return 0
 
 
+class _PopenState(TypedDict):
+    calls: list[tuple[Sequence[str], dict[str, object]]]
+    proc: FakeProc
+
+
 @pytest.fixture
 def fake_popen():
-    state = {"calls": [], "proc": FakeProc()}
+    state: _PopenState = {"calls": [], "proc": FakeProc()}
 
-    def _popen(cmd, **kwargs):
+    def _popen(cmd: Sequence[str], **kwargs: object) -> FakeProc:
         state["calls"].append((cmd, kwargs))
         return state["proc"]
 
@@ -190,8 +197,10 @@ def test_missing_ffplay_raises(fake_popen):
 def test_kill_after_timeout(fake_popen):
     proc = fake_popen["proc"]
 
-    def _wait(timeout=None):
-        raise subprocess.TimeoutExpired(cmd="ffplay", timeout=timeout)
+    def _wait(timeout: float | None = None) -> int:
+        raise subprocess.TimeoutExpired(
+            cmd="ffplay", timeout=0.0 if timeout is None else timeout
+        )
 
     proc.wait = _wait
     player = AudioPlayer(ffplay="ffplay")

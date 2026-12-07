@@ -79,6 +79,8 @@ Last activity: 2026-12-08 - Completed quick task 261208-00u: CI/CD Reliability A
 | 3 | 20261118-fix-broken-tv-horizontal-lines · Fix Horizontal Scanlines and Broken TV Artifacts on Video Playback | 2026-11-18 | — | complete ✓ | — |
 | 4 | 261123-cqx-branch-protection-and-auto-deployment-to · Configure Main Branch Protection and Automate Cloudflare Pages Deployment | 2026-11-23 | — | complete ✓ | — |
 | 261126-hlm | Fix all 16 shaders visual fidelity, media-first non-ASCII default, and composable shader stack architecture | 2026-11-27 | b290411 | Verified | [261126-hlm-fix-all-16-shaders-visual-fidelity-media](./quick/261126-hlm-fix-all-16-shaders-visual-fidelity-media/) |
+| 261207-vxv | Complete Dithr's Python Static-Typing Cleanup and Commit Verified Fixes | 2026-12-07 | e4100f0 | Complete | [261207-vxv-complete-dithr-s-python-static-typing-cl](./quick/261207-vxv-complete-dithr-s-python-static-typing-cl/) |
+| 261207-w8h | Final Pylance Cleanup — Resolve the Last 3 Diagnostics | 2026-12-07 | a472145 | Complete | [261207-w8h-final-pylance-cleanup-resolve-the-last-3](./quick/261207-w8h-final-pylance-cleanup-resolve-the-last-3/) |
 | 261208-00u | CI/CD Reliability Audit and Deployment Pipeline Hardening | 2026-12-08 | 3390e2a | complete ✓ | [261208-00u-ci-cd-reliability-audit-and-deployment-p](./quick/261208-00u-ci-cd-reliability-audit-and-deployment-p/) |
 
 ## Accumulated Context

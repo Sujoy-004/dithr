@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import io
 import subprocess
+import threading
+from typing import cast
 
 import pytest
 
@@ -104,7 +106,7 @@ class HostileProc:
 def test_stop_survives_a_process_that_fails_every_teardown_call():
     ft = FakeTime()
     player = AudioPlayer(ffplay="ffplay", now=ft.now, sleep_fn=ft.sleep)
-    player._process = HostileProc()
+    player._process = cast(subprocess.Popen[bytes], HostileProc())
 
     player.stop()  # must not raise
 
@@ -132,7 +134,7 @@ def test_stop_closes_stderr_even_when_the_process_never_ran():
     ft = FakeTime()
     player = AudioPlayer(ffplay="ffplay", now=ft.now, sleep_fn=ft.sleep)
     proc = AlreadyGone()
-    player._process = proc
+    player._process = cast(subprocess.Popen[bytes], proc)
 
     player.stop()
 
@@ -149,8 +151,8 @@ def test_stop_joins_the_stats_thread_without_hanging_on_a_stuck_one():
 
     ft = FakeTime()
     player = AudioPlayer(ffplay="ffplay", now=ft.now, sleep_fn=ft.sleep)
-    player._process = HostileProc()
-    player._stats_thread = StuckThread()
+    player._process = cast(subprocess.Popen[bytes], HostileProc())
+    player._stats_thread = cast(threading.Thread, StuckThread())
 
     player.stop()  # must not raise
 
