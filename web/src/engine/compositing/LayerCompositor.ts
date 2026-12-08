@@ -261,6 +261,23 @@ export class LayerCompositor {
     return this.layers.length > 1;
   }
 
+  shouldComposite(): boolean {
+    if (this.layers.length > 1) return true;
+    if (this.layers.length === 1) {
+      const l = this.layers[0];
+      return (
+        !l.visible ||
+        l.opacity < 1 ||
+        l.transform.position.x !== 0 ||
+        l.transform.position.y !== 0 ||
+        l.transform.scale.x !== 1 ||
+        l.transform.scale.y !== 1 ||
+        l.transform.rotation !== 0
+      );
+    }
+    return false;
+  }
+
   getLayerCount(): number {
     return this.layers.length;
   }
@@ -289,6 +306,13 @@ export class LayerCompositor {
       };
       this.layerRuntimes.set(layerId, runtime);
     } else {
+      if (runtime.sourceTexture && runtime.sourceTexture !== tex) {
+        runtime.sourceTexture.dispose();
+      }
+      if (!tex && runtime.compiledPipeline) {
+        runtime.compiledPipeline.dispose();
+        runtime.compiledPipeline = null;
+      }
       runtime.sourceTexture = tex;
       runtime.sourceTextureNode = tex ? texture(tex) : null;
       runtime.pipelineCacheKey = null; // Recompile with new texture node
@@ -323,19 +347,20 @@ export class LayerCompositor {
   }
 
   updateLayerOpacity(layerId: string, opacity: number): void {
+    const clamped = Math.max(0, Math.min(1, opacity));
     const layer = this.layers.find((l) => l.id === layerId);
     if (layer) {
-      layer.opacity = Math.max(0, Math.min(1, opacity));
+      layer.opacity = clamped;
     }
 
     const baseEntry = this.baseLayerMaterials.get(layerId);
     if (baseEntry) {
-      baseEntry.opacityUniform.value = opacity;
+      baseEntry.opacityUniform.value = clamped;
     }
 
     const blendEntry = this.blendLayerMaterials.get(layerId);
     if (blendEntry) {
-      blendEntry.opacityUniform.value = opacity;
+      blendEntry.opacityUniform.value = clamped;
     }
   }
 

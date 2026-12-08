@@ -89,6 +89,7 @@ export default function CenterStage() {
   const mediaType = useStudioStore((s) => s.mediaType);
   const mediaUrl = useStudioStore((s) => s.mediaUrl);
   const dimensions = useStudioStore((s) => s.dimensions);
+  const layers = useStudioStore((s) => s.layers);
   const loadMediaFile = useStudioStore((s) => s.loadMediaFile);
   const setDimensions = useStudioStore((s) => s.setDimensions);
   const tone = useStudioStore((s) => s.tone);
@@ -118,6 +119,7 @@ export default function CenterStage() {
   const stageSectionRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pipelineRef = useRef<StudioPipeline | null>(null);
+  const layerTextureKeysRef = useRef<Map<string, string>>(new Map());
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const animIdRef = useRef<number>(0);
   const isPausedRef = useRef<boolean>(false);
@@ -634,6 +636,56 @@ export default function CenterStage() {
       syncRenderLoopRef.current?.();
     }
   }, [mediaType, mediaUrl, dimensions, webcamActive]);
+
+  // Bind each layer's media source to its LayerCompositor runtime texture
+  useEffect(() => {
+    const pipeline = pipelineRef.current;
+    if (!pipeline) return;
+
+    const currentKeys = layerTextureKeysRef.current;
+    const activeLayerIds = new Set(layers.map((l) => l.id));
+
+    for (const staleId of Array.from(currentKeys.keys())) {
+      if (!activeLayerIds.has(staleId)) {
+        currentKeys.delete(staleId);
+      }
+    }
+
+    for (const layer of layers) {
+      const url = layer.mediaSource?.url ?? '';
+      const key = `${layer.mediaType ?? ''}:${layer.mediaId ?? ''}:${url}`;
+      if (currentKeys.get(layer.id) === key) {
+        continue;
+      }
+      currentKeys.set(layer.id, key);
+
+      if (layer.mediaType === 'image' && url) {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        const targetLayerId = layer.id;
+        img.onload = () => {
+          if (layerTextureKeysRef.current.get(targetLayerId) !== key) return;
+          const tex = new THREE.Texture(img);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.needsUpdate = true;
+          pipeline.setLayerSourceTexture(targetLayerId, tex);
+          syncRenderLoopRef.current?.();
+        };
+        img.src = url;
+      } else if (
+        (layer.mediaType === 'video' || (layer.mediaType === 'webcam' && webcamActive)) &&
+        videoRef.current
+      ) {
+        const tex = new THREE.VideoTexture(videoRef.current);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        pipeline.setLayerSourceTexture(layer.id, tex);
+        syncRenderLoopRef.current?.();
+      } else if (!layer.mediaType) {
+        pipeline.setLayerSourceTexture(layer.id, null);
+        syncRenderLoopRef.current?.();
+      }
+    }
+  }, [layers, webcamActive]);
 
   useEffect(() => {
     if (videoRef.current) {

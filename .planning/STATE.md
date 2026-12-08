@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-11-21)
 
 Phase: 4 — Persistence, Community & Distribution
 Status: Ready to plan
-Last activity: 2026-12-08 - Completed quick task 261208-00u: CI/CD Reliability Audit and Deployment Pipeline Hardening
+Last activity: 2026-12-08 - Fixed layer media pipeline binding, transform/opacity sync, multi-layer session persistence, and ExportJobManager concurrency/cancellation reliability
 
 ## Performance Metrics
 

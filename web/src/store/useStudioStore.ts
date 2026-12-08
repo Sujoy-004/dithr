@@ -57,6 +57,14 @@ import {
 import type { EnqueueExportJobConfig, ExportJob } from '../export/queue/types';
 import { exportQueueManager } from '../export/queue/ExportQueueManager';
 import { BUILTIN_STUDIO_PRESETS } from './studioPresets';
+import {
+  clearMediaRegistry,
+  generateMediaId,
+  getActiveMediaMap as collectActiveMediaMap,
+  getMediaObjectUrl,
+  pruneUnreferencedMedia,
+  registerMediaBlob,
+} from './mediaRegistry';
 
 export {
   DEFAULT_TONE,
@@ -204,6 +212,16 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   openFileBrowser: (filter?: 'image' | 'video') => void;
   setMedia: (media: Partial<MediaState>) => void;
   setDimensions: (dimensions: Dimensions) => void;
+  getActiveMediaMap: () => Map<string, Blob>;
+  pruneLayerMedia: (layers?: WorkspaceLayer[]) => void;
+  syncPipelineLayers: () => void;
+  disposePipelineLayer: (id: string) => void;
+  updatePipelineLayerTransform: (id: string, transform: WorkspaceLayer['transform']) => void;
+  updatePipelineLayerOpacity: (id: string, opacity: number) => void;
+  restoreSessionMedia: (
+    layers: WorkspaceLayer[],
+    mediaMap: Map<string, Blob>
+  ) => Promise<{ restoredCount: number; missingMediaIds: string[] }>;
 
   // Video playback controls
   isPlaying: boolean;
@@ -508,20 +526,71 @@ function stopStream(): void {
   }
 }
 
-function revokeUrl(): void {
-  if (activeObjectUrl) {
-    URL.revokeObjectURL(activeObjectUrl);
-    activeObjectUrl = null;
-  }
-  if (registeredVideo) {
-    registeredVideo.removeAttribute('src');
-  }
-}
-
 function detachMediaPlayback(): void {
   stopStream();
-  revokeUrl();
+  if (registeredVideo) {
+    registeredVideo.pause();
+    registeredVideo.removeAttribute('src');
+    registeredVideo.srcObject = null;
+  }
+  activeObjectUrl = null;
   activeFile = null;
+}
+
+function assignMediaToLayers(
+  layers: WorkspaceLayer[],
+  activeLayerId: string | null,
+  activeStack: ActiveEffectPass[],
+  media: {
+    mediaId: string | null;
+    mediaType: MediaType;
+    mediaName: string;
+    url: string | null;
+    dimensions: Dimensions;
+  }
+): { layers: WorkspaceLayer[]; activeLayerId: string } {
+  const mediaSource = {
+    type: media.mediaType,
+    url: media.url,
+    mediaId: media.mediaId,
+    naturalWidth: media.dimensions.width,
+    naturalHeight: media.dimensions.height,
+  };
+
+  if (layers.length === 0) {
+    const baseLayer: WorkspaceLayer = {
+      id: 'layer-base',
+      name: media.mediaName || 'Layer 1',
+      mediaId: media.mediaId,
+      mediaType: media.mediaType,
+      mediaName: media.mediaName,
+      mediaSource,
+      transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 },
+      opacity: 1,
+      blendMode: 'normal',
+      visible: true,
+      locked: false,
+      stack: structuredClone(activeStack || []),
+    };
+    return { layers: [baseLayer], activeLayerId: baseLayer.id };
+  }
+
+  const targetId = activeLayerId && layers.some((l) => l.id === activeLayerId)
+    ? activeLayerId
+    : layers[0].id;
+
+  const nextLayers = layers.map((l) =>
+    l.id === targetId
+      ? {
+          ...l,
+          mediaId: media.mediaId,
+          mediaType: media.mediaType,
+          mediaName: media.mediaName,
+          mediaSource,
+        }
+      : l
+  );
+  return { layers: nextLayers, activeLayerId: targetId };
 }
 
 function readImageDimensions(url: string): Promise<Dimensions> {
@@ -554,6 +623,113 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   disposePipelineLayer: (id: string) => {
     activePipeline?.disposeLayer(id);
+  },
+
+  updatePipelineLayerTransform: (id, transform) => {
+    activePipeline?.getLayerCompositor().updateLayerTransform(id, transform);
+  },
+
+  updatePipelineLayerOpacity: (id, opacity) => {
+    activePipeline?.getLayerCompositor().updateLayerOpacity(id, opacity);
+  },
+
+  getActiveMediaMap: () => {
+    return collectActiveMediaMap(get().layers);
+  },
+
+  pruneLayerMedia: (layers) => {
+    const s = get();
+    const targetLayers = layers ?? s.layers;
+    const preserve = new Set<string>();
+    for (const snap of s.undoStack) {
+      for (const l of snap.layers) {
+        if (l.mediaId) preserve.add(l.mediaId);
+      }
+    }
+    for (const snap of s.redoStack) {
+      for (const l of snap.layers) {
+        if (l.mediaId) preserve.add(l.mediaId);
+      }
+    }
+    pruneUnreferencedMedia(targetLayers, preserve);
+  },
+
+  restoreSessionMedia: async (layers, mediaMap) => {
+    let restoredCount = 0;
+    const missingMediaIds: string[] = [];
+    const resolvedUrls = new Map<string, string>();
+    const resolvedDims = new Map<string, Dimensions>();
+
+    for (const [mediaId, blob] of mediaMap.entries()) {
+      if (!(blob instanceof Blob)) continue;
+      const url = registerMediaBlob(mediaId, blob);
+      if (url) {
+        resolvedUrls.set(mediaId, url);
+        if (blob.type.startsWith('image/')) {
+          try {
+            const dims = await readImageDimensions(url);
+            resolvedDims.set(mediaId, dims);
+          } catch {
+            // Non-fatal: fallback to stored naturalWidth/naturalHeight
+          }
+        }
+      }
+    }
+
+    const hydratedLayers = layers.map((layer) => {
+      if (!layer.mediaId) return layer;
+      const url = resolvedUrls.get(layer.mediaId) ?? getMediaObjectUrl(layer.mediaId);
+      if (!url) {
+        if (!missingMediaIds.includes(layer.mediaId)) {
+          missingMediaIds.push(layer.mediaId);
+        }
+        return {
+          ...layer,
+          mediaSource: layer.mediaSource
+            ? { ...layer.mediaSource, url: null }
+            : undefined,
+        };
+      }
+      restoredCount++;
+      const dims = resolvedDims.get(layer.mediaId);
+      return {
+        ...layer,
+        mediaSource: {
+          type: layer.mediaType,
+          url,
+          mediaId: layer.mediaId,
+          naturalWidth: dims?.width ?? layer.mediaSource?.naturalWidth,
+          naturalHeight: dims?.height ?? layer.mediaSource?.naturalHeight,
+        },
+      };
+    });
+
+    const s = get();
+    const activeLayer =
+      hydratedLayers.find((l) => l.id === s.activeLayerId) ??
+      hydratedLayers.find((l) => Boolean(l.mediaType && l.mediaSource?.url)) ??
+      hydratedLayers[0];
+
+    const mediaPatch: Partial<MediaState> = {};
+    if (activeLayer?.mediaType && activeLayer.mediaSource?.url) {
+      mediaPatch.mediaType = activeLayer.mediaType;
+      mediaPatch.mediaUrl = activeLayer.mediaSource.url;
+      mediaPatch.mediaName = activeLayer.mediaName;
+      if (activeLayer.mediaSource.naturalWidth && activeLayer.mediaSource.naturalHeight) {
+        mediaPatch.dimensions = {
+          width: activeLayer.mediaSource.naturalWidth,
+          height: activeLayer.mediaSource.naturalHeight,
+        };
+      }
+    }
+
+    set({
+      layers: hydratedLayers,
+      ...mediaPatch,
+    });
+    get().syncPipelineLayers?.();
+
+    return { restoredCount, missingMediaIds };
   },
 
   // Timeline animation state (D-09, D-10, D-22)
@@ -616,10 +792,26 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   },
 
   restoreWorkspaceState: (snapshot: WorkspaceProjectState_v1) => {
-    const activeLayer = snapshot.layers.find((l) => l.id === snapshot.activeLayerId) || snapshot.layers[0];
-    const stack = activeLayer ? activeLayer.stack : (snapshot.layers[0]?.stack ?? []);
+    const hydratedLayers = snapshot.layers.map((layer) => {
+      if (!layer.mediaId) return layer;
+      const liveUrl = getMediaObjectUrl(layer.mediaId);
+      if (!liveUrl) return layer;
+      return {
+        ...layer,
+        mediaSource: {
+          type: layer.mediaType,
+          url: liveUrl,
+          mediaId: layer.mediaId,
+          naturalWidth: layer.mediaSource?.naturalWidth,
+          naturalHeight: layer.mediaSource?.naturalHeight,
+        },
+      };
+    });
 
-    activePipeline?.syncLayers(snapshot.layers, get().activeTier);
+    const activeLayer = hydratedLayers.find((l) => l.id === snapshot.activeLayerId) || hydratedLayers[0];
+    const stack = activeLayer ? activeLayer.stack : (hydratedLayers[0]?.stack ?? []);
+
+    activePipeline?.syncLayers(hydratedLayers, get().activeTier);
     activePipeline?.syncStack(stack, get().activeTier);
     activePipeline?.updateTone(snapshot.tone);
     activePipeline?.updateProcessing(snapshot.processing);
@@ -633,8 +825,27 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     const restoredSplitPos = clampSplitCoordinate(snapshot.viewSettings.splitPosition ?? DEFAULT_SPLIT_POSITION);
     activePipeline?.setSplitComparison(restoredSplitActive, restoredSplitPos, false);
 
+    const mediaLayer =
+      (activeLayer?.mediaType ? activeLayer : null) ??
+      hydratedLayers.find((l) => Boolean(l.mediaType));
+
+    const mediaPatch: Partial<MediaState> = mediaLayer?.mediaType
+      ? {
+          mediaType: mediaLayer.mediaType,
+          mediaUrl: mediaLayer.mediaSource?.url ?? null,
+          mediaName: mediaLayer.mediaName,
+          dimensions:
+            mediaLayer.mediaSource?.naturalWidth && mediaLayer.mediaSource?.naturalHeight
+              ? {
+                  width: mediaLayer.mediaSource.naturalWidth,
+                  height: mediaLayer.mediaSource.naturalHeight,
+                }
+              : get().dimensions,
+        }
+      : {};
+
     set({
-      layers: snapshot.layers,
+      layers: hydratedLayers,
       activeLayerId: snapshot.activeLayerId,
       activeStack: stack,
       selectedPassId: stack[0]?.instanceId ?? null,
@@ -654,6 +865,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       isHoldingCompare: false,
       studioTheme: snapshot.viewSettings.theme,
       theme: snapshot.viewSettings.themeMode,
+      ...mediaPatch,
     });
   },
 
@@ -1383,16 +1595,31 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
     set({ errorBanner: null });
     stopWebcamInternal(set, get);
-    revokeUrl();
 
-    const url = URL.createObjectURL(file);
+    const mediaId = generateMediaId();
+    const url = registerMediaBlob(mediaId, file);
     activeObjectUrl = url;
     activeFile = file;
 
     if (isImage) {
       try {
         const dimensions = await readImageDimensions(url);
+        const s = get();
+        const assigned = assignMediaToLayers(
+          s.layers,
+          s.activeLayerId,
+          s.activeStack,
+          {
+            mediaId,
+            mediaType: 'image',
+            mediaName: file.name,
+            url,
+            dimensions,
+          }
+        );
         set({
+          layers: assigned.layers,
+          activeLayerId: assigned.activeLayerId,
           mediaType: 'image',
           mediaUrl: url,
           mediaName: file.name,
@@ -1401,9 +1628,13 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
           playbackTime: 0,
           duration: 0,
         });
+        get().pruneLayerMedia(assigned.layers);
+        get().syncPipelineLayers?.();
         get().resetHUD();
       } catch {
-        revokeUrl();
+        activeObjectUrl = null;
+        activeFile = null;
+        get().pruneLayerMedia();
         set({
           errorBanner: {
             title: 'Image failed to load',
@@ -1449,7 +1680,23 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
           ? { width: el.videoWidth, height: el.videoHeight }
           : { width: 800, height: 600 };
 
+      const s = get();
+      const assigned = assignMediaToLayers(
+        s.layers,
+        s.activeLayerId,
+        s.activeStack,
+        {
+          mediaId,
+          mediaType: 'video',
+          mediaName: file.name,
+          url,
+          dimensions,
+        }
+      );
+
       set({
+        layers: assigned.layers,
+        activeLayerId: assigned.activeLayerId,
         mediaType: 'video',
         mediaUrl: url,
         mediaName: file.name,
@@ -1459,6 +1706,8 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
         playbackTime: 0,
         duration: el?.duration || 0,
       });
+      get().pruneLayerMedia(assigned.layers);
+      get().syncPipelineLayers?.();
       get().resetHUD();
     }
   },
@@ -1466,11 +1715,27 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   loadSampleImage: async () => {
     set({ errorBanner: null });
     stopWebcamInternal(set, get);
-    revokeUrl();
+    activeObjectUrl = null;
+    activeFile = null;
 
     try {
       const dimensions = await readImageDimensions('/sample-subject.webp');
+      const s = get();
+      const assigned = assignMediaToLayers(
+        s.layers,
+        s.activeLayerId,
+        s.activeStack,
+        {
+          mediaId: null,
+          mediaType: 'image',
+          mediaName: 'sample-crt.webp',
+          url: '/sample-subject.webp',
+          dimensions,
+        }
+      );
       set({
+        layers: assigned.layers,
+        activeLayerId: assigned.activeLayerId,
         mediaType: 'image',
         mediaUrl: '/sample-subject.webp',
         mediaName: 'sample-crt.webp',
@@ -1479,6 +1744,8 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
         playbackTime: 0,
         duration: 0,
       });
+      get().pruneLayerMedia(assigned.layers);
+      get().syncPipelineLayers?.();
       get().resetHUD();
     } catch {
       set({
@@ -1511,7 +1778,8 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
         },
       });
       stopWebcamInternal(set, get);
-      revokeUrl();
+      activeObjectUrl = null;
+      activeFile = null;
       activeStream = stream;
 
       const el = registeredVideo;
@@ -1528,7 +1796,23 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       const w = settings?.width || el?.videoWidth || 1280;
       const h = settings?.height || el?.videoHeight || 720;
 
+      const s = get();
+      const assigned = assignMediaToLayers(
+        s.layers,
+        s.activeLayerId,
+        s.activeStack,
+        {
+          mediaId: null,
+          mediaType: 'webcam',
+          mediaName: 'live webcam',
+          url: null,
+          dimensions: { width: w, height: h },
+        }
+      );
+
       set({
+        layers: assigned.layers,
+        activeLayerId: assigned.activeLayerId,
         mediaType: 'webcam',
         mediaUrl: null,
         mediaName: 'live webcam',
@@ -1537,6 +1821,8 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
         playbackTime: 0,
         duration: 0,
       });
+      get().pruneLayerMedia(assigned.layers);
+      get().syncPipelineLayers?.();
       get().resetHUD();
     } catch (err: any) {
       let title = 'Camera could not start';
@@ -1567,17 +1853,20 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
 
   clearMedia: () => {
     detachMediaPlayback();
-    if (registeredVideo) {
-      try {
-        registeredVideo.pause();
-        registeredVideo.removeAttribute('src');
-        registeredVideo.srcObject = null;
-        registeredVideo.load();
-      } catch {
-        // ignore
-      }
+    clearMediaRegistry();
+    const nextLayers = get().layers.map((l) => ({
+      ...l,
+      mediaId: null,
+      mediaType: null,
+      mediaName: null,
+      mediaSource: undefined,
+    }));
+    for (const l of nextLayers) {
+      activePipeline?.setLayerSourceTexture(l.id, null);
     }
+    activePipeline?.clearSource();
     set({
+      layers: nextLayers,
       mediaType: null,
       mediaUrl: null,
       mediaName: null,
@@ -1586,6 +1875,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       playbackTime: 0,
       duration: 0,
     });
+    get().syncPipelineLayers?.();
     get().resetHUD();
   },
 

@@ -111,4 +111,5 @@ export interface CachedMediaBlob {
 export interface RecoveredSession {
   state: WorkspaceProjectState_v1;
   mediaMap: Map<string, Blob>;
+  missingMediaIds?: string[];
 }

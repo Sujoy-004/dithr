@@ -83,18 +83,48 @@ export function hasRecoverableSession(): boolean {
   }
 }
 
+export interface SaveSessionResult {
+  ok: boolean;
+  sessionStorageOk: boolean;
+  indexedDbOk: boolean;
+  quotaExceeded: boolean;
+  error?: string;
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    (typeof e.message === 'string' && e.message.toLowerCase().includes('quota'))
+  );
+}
+
 /**
  * Persists project state to sessionStorage and associated media Blobs to IndexedDB (D-03).
  */
 export async function saveSession(
   state: WorkspaceProjectState_v1,
   mediaMap?: Map<string, Blob> | Record<string, Blob>
-): Promise<void> {
+): Promise<SaveSessionResult> {
   // Validate schema version
   if (!state || state.version !== 1) {
     console.warn('[SessionRecovery] Refusing to persist invalid state schema version');
-    return;
+    return {
+      ok: false,
+      sessionStorageOk: false,
+      indexedDbOk: false,
+      quotaExceeded: false,
+      error: 'Invalid state schema version',
+    };
   }
+
+  let sessionStorageOk = true;
+  let indexedDbOk = true;
+  let quotaExceeded = false;
+  let errorMsg: string | undefined;
 
   // 1. Tier 1: Save JSON snapshot to sessionStorage
   if (typeof sessionStorage !== 'undefined') {
@@ -102,38 +132,57 @@ export async function saveSession(
       const serialized = JSON.stringify(state);
       sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
     } catch (err: any) {
+      sessionStorageOk = false;
+      if (isQuotaError(err)) quotaExceeded = true;
+      errorMsg = err?.message || 'sessionStorage write failed';
       console.warn('[SessionRecovery] Failed to save state to sessionStorage (quota?):', err?.message);
     }
   }
 
   // 2. Tier 2: Save active media Blobs to IndexedDB
   if (mediaMap) {
-    try {
-      const db = await getDb();
-      if (db) {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const entries = mediaMap instanceof Map ? Array.from(mediaMap.entries()) : Object.entries(mediaMap);
+    const entries = mediaMap instanceof Map ? Array.from(mediaMap.entries()) : Object.entries(mediaMap);
+    if (entries.length > 0) {
+      try {
+        const db = await getDb();
+        if (!db) {
+          indexedDbOk = false;
+          errorMsg = errorMsg || 'IndexedDB is unavailable';
+        } else {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
 
-        const now = Date.now();
-        for (const [id, blob] of entries) {
-          if (id && blob) {
-            const record: CachedMediaBlob = {
-              id,
-              blob,
-              name: (blob as any).name || id,
-              type: blob.type || 'application/octet-stream',
-              updatedAt: now,
-            };
-            await store.put(record);
+          const now = Date.now();
+          for (const [id, blob] of entries) {
+            if (id && blob) {
+              const record: CachedMediaBlob = {
+                id,
+                blob,
+                name: (blob as any).name || id,
+                type: blob.type || 'application/octet-stream',
+                updatedAt: now,
+              };
+              await store.put(record);
+            }
           }
+          await tx.done;
         }
-        await tx.done;
+      } catch (err: any) {
+        indexedDbOk = false;
+        if (isQuotaError(err)) quotaExceeded = true;
+        errorMsg = err?.message || 'IndexedDB write failed';
+        console.warn('[SessionRecovery] Failed to store media blob in IndexedDB:', err?.message);
       }
-    } catch (err: any) {
-      console.warn('[SessionRecovery] Failed to store media blob in IndexedDB:', err?.message);
     }
   }
+
+  return {
+    ok: sessionStorageOk && indexedDbOk,
+    sessionStorageOk,
+    indexedDbOk,
+    quotaExceeded,
+    error: errorMsg,
+  };
 }
 
 /**
@@ -165,25 +214,46 @@ export async function loadSession(): Promise<RecoveredSession | null> {
   }
 
   const mediaMap = new Map<string, Blob>();
+  const missingMediaIds: string[] = [];
+  const referencedIds = Array.from(
+    new Set(
+      (state.layers || [])
+        .map((l) => l.mediaId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    )
+  );
 
   // Fetch cached media blobs referenced in layers
-  try {
-    const db = await getDb();
-    if (db && state.layers) {
-      for (const layer of state.layers) {
-        if (layer.mediaId) {
-          const record = (await db.get(STORE_NAME, layer.mediaId)) as CachedMediaBlob | undefined;
-          if (record && record.blob) {
-            mediaMap.set(layer.mediaId, record.blob);
+  if (referencedIds.length > 0) {
+    try {
+      const db = await getDb();
+      if (!db) {
+        missingMediaIds.push(...referencedIds);
+      } else {
+        for (const mediaId of referencedIds) {
+          const record = (await db.get(STORE_NAME, mediaId)) as CachedMediaBlob | undefined;
+          const blob = record?.blob as unknown;
+          const isValidBlob =
+            blob instanceof Blob ||
+            (Boolean(blob) && typeof blob === 'object' && typeof (blob as Blob).size === 'number');
+          if (isValidBlob) {
+            mediaMap.set(mediaId, blob as Blob);
+          } else {
+            missingMediaIds.push(mediaId);
           }
         }
       }
+    } catch (err: any) {
+      console.warn('[SessionRecovery] Error reading cached blobs from IndexedDB:', err?.message);
+      for (const mediaId of referencedIds) {
+        if (!mediaMap.has(mediaId) && !missingMediaIds.includes(mediaId)) {
+          missingMediaIds.push(mediaId);
+        }
+      }
     }
-  } catch (err: any) {
-    console.warn('[SessionRecovery] Error reading cached blobs from IndexedDB:', err?.message);
   }
 
-  return { state, mediaMap };
+  return { state, mediaMap, missingMediaIds };
 }
 
 /**

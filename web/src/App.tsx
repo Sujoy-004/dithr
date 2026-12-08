@@ -53,17 +53,33 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, [setLeftCollapsed, setRightCollapsed]);
 
-  // Persist active workspace snapshots to sessionStorage for crash recovery (D-03)
+  // Persist active workspace snapshots and layer media blobs for crash recovery (D-03)
   useEffect(() => {
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastStorageErrorNotified = false;
     const unsubscribe = useStudioStore.subscribe((state) => {
       if (state.layers.length === 0 && state.activeStack.length === 0 && state.tracks.length === 0) {
         return;
       }
       if (saveTimer) clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
-        const snapshot = useStudioStore.getState().getCurrentWorkspaceState();
-        void saveSession(snapshot);
+        const store = useStudioStore.getState();
+        const snapshot = store.getCurrentWorkspaceState();
+        const mediaMap = store.getActiveMediaMap();
+        void saveSession(snapshot, mediaMap).then((res) => {
+          if (!res.ok && !lastStorageErrorNotified) {
+            lastStorageErrorNotified = true;
+            store.setErrorBanner({
+              title: res.quotaExceeded ? 'Browser storage quota exceeded' : 'Session autosave failed',
+              detail: res.quotaExceeded
+                ? 'Could not cache all layer media in IndexedDB because browser storage is full.'
+                : res.error || 'Unable to persist recovery snapshot to browser storage.',
+              recovery: 'Export your work or remove unused layers to free storage space.',
+            });
+          } else if (res.ok) {
+            lastStorageErrorNotified = false;
+          }
+        });
       }, 1000);
     });
     return () => {
@@ -73,27 +89,37 @@ export default function App() {
   }, []);
 
   const handleRestoreSession = async () => {
+    const store = useStudioStore.getState();
     const recovered = await loadSession();
-    if (recovered?.state) {
-      const store = useStudioStore.getState();
-      store.restoreWorkspaceState(recovered.state);
-
-      if (recovered.mediaMap && recovered.mediaMap.size > 0) {
-        for (const layer of recovered.state.layers) {
-          if (layer.mediaId && recovered.mediaMap.has(layer.mediaId)) {
-            const blob = recovered.mediaMap.get(layer.mediaId)!;
-            const file =
-              blob instanceof File
-                ? blob
-                : new File([blob], layer.mediaName || 'recovered-media', {
-                    type: blob.type || 'image/png',
-                  });
-            await store.loadMediaFile(file);
-            break;
-          }
-        }
-      }
+    if (!recovered?.state) {
+      store.setErrorBanner({
+        title: 'Session could not be restored',
+        detail: 'The saved session data was missing or corrupted.',
+        recovery: 'Start a new workspace and re-upload your media.',
+      });
+      setRecoveryOpen(false);
+      return;
     }
+
+    store.restoreWorkspaceState(recovered.state);
+    const { missingMediaIds } = await store.restoreSessionMedia(
+      recovered.state.layers,
+      recovered.mediaMap
+    );
+
+    const allMissing = new Set<string>([
+      ...(recovered.missingMediaIds ?? []),
+      ...missingMediaIds,
+    ]);
+
+    if (allMissing.size > 0) {
+      store.setErrorBanner({
+        title: 'Some layer media could not be restored',
+        detail: `${allMissing.size} media asset(s) were missing, expired, or unavailable in browser storage.`,
+        recovery: 'Select the affected layer(s) and re-upload their media files.',
+      });
+    }
+
     setRecoveryOpen(false);
   };
 

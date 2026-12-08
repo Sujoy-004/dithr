@@ -122,13 +122,20 @@ def cleanup_job_storage(job_dir: Path) -> None:
 
 
 class ExportJobManager:
-    """Manages process-local export jobs with asyncio concurrency locking."""
+    """Manages process-local export jobs with asyncio concurrency locking.
+
+    NOTE: Job state and concurrency locks are strictly in-memory and process-local.
+    They are NOT durable across process restarts and require a single-instance,
+    single-worker deployment (1 Render instance, 1 Uvicorn worker).
+    """
 
     _instance: ClassVar[ExportJobManager | None] = None
 
     def __init__(self, base_storage_dir: str | Path | None = None) -> None:
+        self._admission_lock = asyncio.Lock()
         self._lock = asyncio.Lock()
         self._jobs: dict[str, ExportJob] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
         self._active_job_id: str | None = None
         if base_storage_dir:
             self._storage_dir = Path(base_storage_dir)
@@ -178,42 +185,65 @@ class ExportJobManager:
         client_ip: str = "",
     ) -> tuple[ExportJob, str]:
         """Admit a single export job under process-local lock per D-02 and EXPORT-01."""
-        if self._lock.locked() or self._active_job_id is not None:
-            raise ServerBusyError("Server is currently busy processing another export.", retry_after=30)
+        async with self._admission_lock:
+            if self._lock.locked() or self._active_job_id is not None:
+                raise ServerBusyError(
+                    "Server is currently busy processing another export.",
+                    retry_after=30,
+                )
 
-        # Enforce strictly 1 active job per client IP per D-10
-        if client_ip:
-            for job in self._jobs.values():
-                if job.client_ip == client_ip and job.is_active():
-                    raise ServerBusyError(
-                        "An active export job is already in progress for this client.",
-                        retry_after=30,
-                    )
+            # Enforce strictly 1 active job per client IP per D-10
+            if client_ip:
+                for job in self._jobs.values():
+                    if job.client_ip == client_ip and job.is_active():
+                        raise ServerBusyError(
+                            "An active export job is already in progress for this client.",
+                            retry_after=30,
+                        )
 
-        await self._lock.acquire()
-        job_id = secrets.token_hex(16)
-        job_token = secrets.token_urlsafe(32)
-        token_hash = hashlib.sha256(job_token.encode("utf-8")).hexdigest()
-        now = time.time()
+            await self._lock.acquire()
+            job_id = secrets.token_hex(16)
+            try:
+                job_token = secrets.token_urlsafe(32)
+                token_hash = hashlib.sha256(job_token.encode("utf-8")).hexdigest()
+                now = time.time()
 
-        job = ExportJob(
-            id=job_id,
-            token_hash=token_hash,
-            format=format.lower(),
-            duration=duration,
-            fps=fps,
-            state="capturing",
-            created_at=now,
-            updated_at=now,
-            client_ip=client_ip,
-        )
+                job = ExportJob(
+                    id=job_id,
+                    token_hash=token_hash,
+                    format=format.lower(),
+                    duration=duration,
+                    fps=fps,
+                    state="capturing",
+                    created_at=now,
+                    updated_at=now,
+                    client_ip=client_ip,
+                )
 
-        self._jobs[job_id] = job
-        self._active_job_id = job_id
-        # Ensure job storage directory is created
-        self.get_job_dir(job_id)
+                self._jobs[job_id] = job
+                self._active_job_id = job_id
+                # Ensure job storage directory is created
+                self.get_job_dir(job_id)
+                return job, job_token
+            except BaseException:
+                self._jobs.pop(job_id, None)
+                if self._active_job_id == job_id:
+                    self._active_job_id = None
+                if self._lock.locked():
+                    self._lock.release()
+                raise
 
-        return job, job_token
+    def register_task(self, job_id: str, task: asyncio.Task[None]) -> None:
+        """Track the background asyncio task associated with a job."""
+        self._tasks[job_id] = task
+
+    def get_task(self, job_id: str) -> asyncio.Task[None] | None:
+        """Return tracked background task for a job, if any."""
+        return self._tasks.get(job_id)
+
+    def clear_task(self, job_id: str) -> None:
+        """Remove tracked background task reference for a job."""
+        self._tasks.pop(job_id, None)
 
     def release_lock(self, job_id: str) -> None:
         """Release the concurrency lock for the specified job ID."""
@@ -239,6 +269,11 @@ class ExportJobManager:
         if new_state not in VALID_STATES:
             raise InvalidStateTransitionError(f"Invalid export state: {new_state}")
 
+        if job.is_terminal():
+            raise InvalidStateTransitionError(
+                f"Cannot transition job {job_id} from terminal state '{job.state}' to '{new_state}'."
+            )
+
         job.state = new_state
         job.updated_at = time.time()
 
@@ -257,12 +292,24 @@ class ExportJobManager:
         return job
 
     def cancel_job(self, job_id: str, reason: str = "User cancelled export") -> ExportJob:
-        """Cancel an in-progress export job, terminate process tree, wipe storage, and release lock."""
+        """Cancel an in-progress export job, cancel background task, terminate process tree, wipe storage, and release lock."""
         job = self._jobs.get(job_id)
-        if job and job.pid:
+        if not job:
+            raise JobNotFoundError(f"Export job {job_id} not found.")
+
+        task = self._tasks.pop(job_id, None)
+        if task and not task.done():
+            task.cancel()
+
+        if job.pid:
             terminate_job_process_tree(job.pid)
             job.pid = None
-        cleanup_job_storage(self.get_job_dir(job_id))
+        cleanup_job_storage(self._storage_dir / job_id)
+
+        if job.is_terminal():
+            self.release_lock(job_id)
+            return job
+
         return self.transition_job(job_id, "cancelled", error=reason)
 
     def fail_job(self, job_id: str, error_message: str) -> ExportJob:
@@ -286,6 +333,10 @@ class ExportJobManager:
 
     def reset(self) -> None:
         """Reset manager state for hermetic testing."""
+        for task in list(self._tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._tasks.clear()
         if self._lock.locked():
             self._lock.release()
         self._jobs.clear()

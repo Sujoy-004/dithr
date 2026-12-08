@@ -59,11 +59,23 @@ export const createLayersSlice: LayersSliceCreator = (set, get) => ({
   setActiveLayerId: (id) => {
     const layer = get().layers.find((l: WorkspaceLayer) => l.id === id);
     if (layer) {
-      set({
+      const patch: Record<string, any> = {
         activeLayerId: id,
         activeStack: layer.stack,
         selectedPassId: layer.stack[0]?.instanceId ?? null,
-      });
+      };
+      if (layer.mediaType) {
+        patch.mediaType = layer.mediaType;
+        patch.mediaUrl = layer.mediaSource?.url ?? null;
+        patch.mediaName = layer.mediaName;
+        if (layer.mediaSource?.naturalWidth && layer.mediaSource?.naturalHeight) {
+          patch.dimensions = {
+            width: layer.mediaSource.naturalWidth,
+            height: layer.mediaSource.naturalHeight,
+          };
+        }
+      }
+      set(patch);
       get().syncPipelineLayers?.();
     } else {
       set({ activeLayerId: id });
@@ -145,6 +157,7 @@ export const createLayersSlice: LayersSliceCreator = (set, get) => ({
       selectedPassId: nextStack[0]?.instanceId ?? null,
     });
 
+    get().pruneLayerMedia?.(nextLayers);
     get().syncPipelineLayers?.();
   },
 
@@ -226,6 +239,9 @@ export const createLayersSlice: LayersSliceCreator = (set, get) => ({
     });
 
     set({ layers: nextLayers });
+    if (updatedTransform) {
+      get().updatePipelineLayerTransform?.(id, updatedTransform);
+    }
   },
 
   setLayerOpacity: (id, opacity) => {
@@ -236,6 +252,7 @@ export const createLayersSlice: LayersSliceCreator = (set, get) => ({
     );
 
     set({ layers: nextLayers });
+    get().updatePipelineLayerOpacity?.(id, clamped);
   },
 
   setLayerBlendMode: (id, blendMode) => {

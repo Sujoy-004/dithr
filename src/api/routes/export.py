@@ -87,9 +87,22 @@ async def _execute_transcode_job(job_id: str) -> None:
         )
         logger.info("Transcode job %s completed successfully: %s", job_id, output_path)
 
+    except asyncio.CancelledError:
+        current_job = manager.get_job(job_id)
+        if current_job and not current_job.is_terminal():
+            manager.transition_job(job_id, "cancelled", error="Export task cancelled")
+        raise
     except Exception as exc:
         logger.exception("Transcode job %s failed: %s", job_id, exc)
-        manager.fail_job(job_id, str(exc))
+        current_job = manager.get_job(job_id)
+        if current_job and not current_job.is_terminal():
+            manager.fail_job(job_id, str(exc))
+    finally:
+        current_job = manager.get_job(job_id)
+        if current_job and not current_job.is_terminal():
+            manager.fail_job(job_id, "Export task terminated unexpectedly")
+        manager.release_lock(job_id)
+        manager.clear_task(job_id)
 
 
 class ExportInitRequest(BaseModel):
@@ -322,8 +335,9 @@ async def finalize_export(
         )
 
     manager.transition_job(job_id, "encoding")
-    # Launch background transcoding task
-    asyncio.create_task(_execute_transcode_job(job_id))
+    # Launch tracked background transcoding task
+    task = asyncio.create_task(_execute_transcode_job(job_id))
+    manager.register_task(job_id, task)
 
     return {
         "status": "finalized",

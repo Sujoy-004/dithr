@@ -544,7 +544,7 @@ export class StudioPipeline {
     const comparisonEnabled =
       (this.splitCompareActive || this.holdCompareActive) && Boolean(this.sourceTextureNode);
 
-    if (this.layerCompositor.hasMultipleLayers()) {
+    if (this.layerCompositor.shouldComposite()) {
       if (comparisonEnabled) {
         const processedTarget = this.acquireProcessedTarget();
         this.layerCompositor.render({
@@ -774,7 +774,7 @@ export class StudioPipeline {
     }
   }
 
-  setLayerSourceTexture(layerId: string, tex: THREE.Texture): void {
+  setLayerSourceTexture(layerId: string, tex: THREE.Texture | null): void {
     this.layerCompositor.setLayerSourceTexture(layerId, tex);
   }
 
