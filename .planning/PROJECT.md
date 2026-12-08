@@ -17,7 +17,7 @@ Instant, real-time retro visual transformations and high-fidelity media export a
 - **Phase 1 — Reliability & Performance Foundation**: P0 security and lifecycle fixes (upload hardening, export cancellation, recorder/audio synchronization, GPU resource cleanup, backend lifecycle), frontend unit tests + browser E2E + API contract verification, terminal player retirement, capability detection, intelligent render scheduling, GPU memory monitoring, pipeline caching, and a benchmark suite.
 - **Phase 2 — Shader Engine 2.0 & Advanced FX**: composable multi-effect pipeline first, then corrected existing shader algorithms, RGB separation / color grading / masking, advanced CRT/VHS/dithering, audio-reactive and procedural effects, then 3D ASCII and AI assistance.
 - **Phase 3 — Creative Workspace & Export Studio**: non-destructive editing history, undo/redo, temporary session recovery, layers, keyframes, before/after comparison, preview-faithful production exports, and an export queue.
-- **Phase 4 — Persistence, Community & Distribution**: permanent named projects, IndexedDB storage, autosave, optional Neon accounts and cloud sync, preset marketplace, share links, and embeddable distribution.
+- **Phase 4 — Local Project Library & Portable Sharing**: permanent named projects in IndexedDB (`idb`), durable debounced autosave, versioned JSON preset import/export, and compressed serverless `#recipe=...` URL sharing. (Neon cloud sync and embeddable web component deferred to v2.1+; preset marketplace removed.)
 
 **Phase completion gates:** A phase is complete only when its observable behavior is verified by automated tests — never because the code compiles. Phase 1 specifically requires passing coverage for export cancellation, media lifecycle, upload security, and browser workflows.
 
@@ -45,7 +45,7 @@ Instant, real-time retro visual transformations and high-fidelity media export a
 - [ ] **Phase 1 — Reliability & Performance Foundation**: Every existing feature is dependable, measured, and covered by frontend unit, browser E2E, and API contract tests; the terminal player is retired from the product surface.
 - [ ] **Phase 2 — Shader Engine 2.0 & Advanced FX**: A composable effect pipeline built on corrected algorithms, with RGB separation, color grading, masking, advanced retro effects, audio-reactive/procedural effects, 3D ASCII, and AI assistance.
 - [ ] **Phase 3 — Creative Workspace & Export Studio**: Non-destructive editing history, undo/redo, temporary session recovery, layers, keyframes, and preview-faithful production exports.
-- [ ] **Phase 4 — Persistence, Community & Distribution**: Permanent named projects, IndexedDB storage, autosave, optional accounts and cloud sync, preset marketplace, share links, and embeddable distribution.
+- [ ] **Phase 4 — Local Project Library & Portable Sharing**: Permanent named projects in IndexedDB, durable debounced autosave, versioned JSON preset import/export, and compressed serverless URL recipe sharing.
 
 ### Out of Scope
 
@@ -89,6 +89,7 @@ Instant, real-time retro visual transformations and high-fidelity media export a
 | Consolidate v2.0 into four phases | Retains all eight wishlist areas while reducing milestone overhead; pairs work by engineering concern and dependency order | — Pending |
 | Retire terminal player as a product | Web Studio is the sole product; terminal playback adds maintenance surface and FFplay runtime dependencies with no user base | — Pending |
 | Performance foundation before engine rebuild | Benchmarks, render scheduling, and capability detection must exist before Phases 2–3 so regressions are detectable rather than assumed | — Pending |
+| Narrow Phase 4 to local persistence & portable sharing | Defer Neon cloud sync (`PERSIST-04`) and embeddable web component (`PERSIST-06`) to v2.1+; remove preset marketplace/social features to preserve $0/month anonymous operation and reuse existing IndexedDB/`StudioPreset` architecture | ✓ Adopted |
 
 ## Evolution
 

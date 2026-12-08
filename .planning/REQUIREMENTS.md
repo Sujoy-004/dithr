@@ -39,18 +39,20 @@ Requirements for Milestone v2.0 Professional Studio. Each maps to roadmap phases
 - [x] **WORK-06**: User can export high-resolution media where exported dimensions, aspect ratios, fonts, and colors exactly match the real-time viewport preview.
 - [x] **WORK-07**: User can manage multiple exports in a non-blocking export queue with pause, resume, and cancellation controls.
 
-### Persistence, Community & Distribution
+### Local Project Library & Portable Sharing
 
-- [ ] **PERSIST-01**: User can save, rename, duplicate, and delete multiple named creative projects in local browser IndexedDB (`idb`) with automatic schema version migrations.
-- [ ] **PERSIST-02**: System automatically debounces and autosaves project modifications to IndexedDB without blocking the main rendering thread.
-- [ ] **PERSIST-03**: User can share and load complete effect recipes via compressed, URL-safe hash strings (`#recipe=...`) with zero server dependency.
-- [ ] **PERSIST-04**: User can optionally connect an anonymous or authenticated Neon Serverless PostgreSQL account to back up and sync projects across devices.
-- [ ] **PERSIST-05**: User can export and import standalone JSON preset files to share custom ASCII ramps and shader parameter setups.
-- [ ] **PERSIST-06**: User can export a lightweight embeddable web component package to display interactive retro artwork on external websites.
+- [ ] **PERSIST-01**: User can create, open, rename, duplicate, and delete multiple named creative projects in local browser IndexedDB (`idb`) with automatic schema version migrations and explicit media ownership/reference tracking so shared media is never lost and the 24-hour session janitor never deletes permanent project assets.
+- [ ] **PERSIST-02**: System automatically debounces and autosaves active project modifications to IndexedDB without blocking GPU rendering, tracking dirty media separately from state changes and guarding against stale asynchronous writes, quota exhaustion, and overwrite of newer saved state by older recovery snapshots.
+- [ ] **PERSIST-03**: User can share and load portable visual effect recipes via compressed, URL-safe hash strings (`#recipe=...`) reusing the canonical `StudioPreset` schema with zero server dependency, no embedded user media/layers/timelines, and a JSON export fallback when exceeding safe URL length limits.
+- [ ] **PERSIST-05**: User can export and import versioned, standalone JSON preset files for portable visual configurations (shader stacks, parameters, tone/processing, and custom ASCII ramps) without requiring an account, maintaining backwards compatibility with existing preset JSON.
 
-## Future Requirements (v3+)
+## Future Requirements (v2.1 / v3+)
 
 Deferred to future releases. Tracked but not in current roadmap.
+
+### Cloud Sync & External Distribution (Deferred from v2.0 Phase 4)
+- **PERSIST-04** *(Deferred)*: User can optionally connect an anonymous or authenticated Neon Serverless PostgreSQL account to back up and sync projects/recipes across devices (requires resolved anonymous/auth identity model, updated SQL schema, and backend DB integration).
+- **PERSIST-06** *(Deferred)*: User can export a lightweight embeddable web component package (`<dithr-embed>`) to display interactive retro artwork on external websites.
 
 ### Advanced Video Editing & Compilation
 - **NLE-01**: Multi-track audio and video timeline trimming, cutting, and cross-dissolve transitions.
@@ -67,6 +69,7 @@ Explicitly excluded. Documented to prevent scope creep.
 | Mandatory User Authentication & Paywalls | The studio remains an instant, friction-free creative tool with zero barrier to entry. Accounts are strictly optional. |
 | Unbounded Video Uploads (>60s) | Server memory ceiling on Render free tier is 512MB; uploads longer than 60 seconds risk OOM restarts. Client recording covers longer sessions. |
 | Non-Linear Audio Editing / Multi-Track DAW | ASCII Studio focuses on retro visual aesthetics and audio reactivity, not audio mastering or DAW sequencing. |
+| Preset Marketplace & Social Community Platform | Removed from v2.0 scope. Sharing is peer-to-peer via compressed `#recipe=...` URLs and portable JSON preset files with zero server moderation, profiles, galleries, likes, or comments. |
 
 ## Traceability
 
@@ -100,13 +103,13 @@ Which phases cover which requirements. (Populated during roadmap creation).
 | PERSIST-01 | Phase 4 | Pending |
 | PERSIST-02 | Phase 4 | Pending |
 | PERSIST-03 | Phase 4 | Pending |
-| PERSIST-04 | Phase 4 | Pending |
+| PERSIST-04 | v2.1+ (Deferred) | Deferred |
 | PERSIST-05 | Phase 4 | Pending |
-| PERSIST-06 | Phase 4 | Pending |
+| PERSIST-06 | v2.1+ (Deferred) | Deferred |
 
 **Coverage:**
-- v2.0 requirements: 29 total
-- Mapped to phases: 29
+- v2.0 active requirements: 27 total (23 complete in Phases 1–3, 4 active in Phase 4)
+- Deferred to v2.1+: 2 (`PERSIST-04`, `PERSIST-06`)
 - Unmapped: 0 ✓
 
 ---

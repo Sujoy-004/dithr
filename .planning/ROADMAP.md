@@ -21,7 +21,7 @@
 - [x] **Phase 1: Reliability & Performance Foundation** (5/5 plans) — completed 2026-11-22
 - [x] **Phase 2: Shader Engine 2.0 & Advanced FX** - Composable TSL multi-effect pass pipeline, corrected Rec. 601/709 color math, Web Audio FFT audio reactivity, advanced CRT/VHS analog emulation, and 3D ASCII point cloud rendering. (completed 2026-11-23)
 - [x] **Phase 3: Creative Workspace & Export Studio** - Non-destructive Undo/Redo history stack, session crash recovery, multi-layer composition, keyframe parameter timeline, before/after split view, and preview-faithful export queue. (completed 2026-12-07)
-- [ ] **Phase 4: Persistence, Community & Distribution** - Named projects in IndexedDB (`idb`) with autosave, compressed URL hash preset sharing (`lz-string`), optional Neon PostgreSQL cloud sync, and embeddable web component package.
+- [ ] **Phase 4: Local Project Library & Portable Sharing** - Named projects in IndexedDB (`idb`) with durable debounced autosave, versioned JSON preset import/export, and compressed URL hash recipe sharing (`#recipe=...`).
 
 ## Phase Details
 
@@ -122,18 +122,16 @@ Plans:
 
 ---
 
-### Phase 4: Persistence, Community & Distribution
+### Phase 4: Local Project Library & Portable Sharing
 
-**Goal**: Provide durable local and cloud project storage, zero-friction URL preset sharing, optional Neon Serverless PostgreSQL synchronization, and embeddable web distribution.
+**Goal**: Provide durable local project storage in IndexedDB with non-blocking debounced autosave, versioned JSON preset import/export, and zero-server compressed URL recipe sharing, while preserving anonymous $0/month access.
 **Depends on**: Phase 3
-**Requirements**: PERSIST-01, PERSIST-02, PERSIST-03, PERSIST-04, PERSIST-05, PERSIST-06
+**Requirements**: PERSIST-01, PERSIST-02, PERSIST-03, PERSIST-05 *(PERSIST-04 Neon cloud sync and PERSIST-06 embeddable web component deferred to v2.1+; preset marketplace removed)*
 **Success Criteria** (what must be TRUE):
-  1. User can create, rename, duplicate, and delete multiple named projects in local browser IndexedDB (`idb`) with automatic schema version migrations.
-  2. Project modifications autosave to IndexedDB with debouncing and zero main-thread rendering hiccups.
-  3. User can copy and share complete project recipes via compressed URL hash links (`#recipe=...`) that load instantly with zero server infrastructure.
-  4. User can optionally connect an anonymous or authenticated Neon Serverless PostgreSQL account to back up and sync project recipes across devices.
-  5. User can export and import standalone JSON preset files to share custom ASCII ramps and shader setups.
-  6. User can export a self-contained, lightweight embeddable web component package for displaying interactive retro visuals on external websites.
+  1. User can create, open, rename, duplicate, and delete multiple named projects in local browser IndexedDB (`idb`) with automatic schema version migrations, explicit media reference tracking, and 24-hour janitor protection for permanent project assets.
+  2. Active project modifications autosave to IndexedDB with debouncing and zero GPU rendering hiccups, tracking dirty media separately from state changes and protecting against stale async writes, quota exhaustion, and recovery-snapshot overwrites.
+  3. User can export and import versioned, standalone JSON preset files for portable visual configurations (shader stacks, parameters, tone/processing, and custom ASCII ramps) without an account, remaining backwards-compatible with existing preset JSON.
+  4. User can copy and load portable visual recipes via compressed URL hash links (`#recipe=...`) reusing the canonical `StudioPreset` schema with zero server infrastructure, no embedded user media/layers/timelines, and a JSON fallback if exceeding safe URL length limits.
 **Plans**: TBD (to be planned via `/gsd-plan-phase 4`)
 
 ---
@@ -148,7 +146,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Reliability & Performance Foundation | 5/5 | Planning complete | - |
 | 2. Shader Engine 2.0 & Advanced FX | 6/6 | Complete    | 2026-11-23 |
 | 3. Creative Workspace & Export Studio | 8/8 | Complete    | 2026-12-07 |
-| 4. Persistence, Community & Distribution | 0/0 | Not started | - |
+| 4. Local Project Library & Portable Sharing | 0/0 | Not started | - |
 
 ---
 *For archived milestone details, see .planning/milestones/*
