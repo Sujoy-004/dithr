@@ -1,7 +1,8 @@
 ---
 phase: "04"
 slug: "local-project-library-portable-sharing"
-status: draft
+status: approved
+reviewed_at: "2026-12-08T06:45:00Z"
 shadcn_initialized: false
 preset: none
 created: "2026-12-08"
@@ -119,18 +120,26 @@ Every icon-only button (`Close Library`, `Rename Project`, `Duplicate Project`, 
 
 ## UI Considerations
 
+> Populated by the ui-phase UI-consideration probe (Step 9.5; 27 applicable element/category probes across E1–E5, 0 unclassified) and lifted by plan-phase's `## UI Considerations` lift rule. Empty-state and error-state COPY live in `## Copywriting Contract` above — this section covers state coverage and references those rows rather than restating copy.
+
 Applicable state considerations resolved: 8 covered, 0 backstop, 0 unresolved
 
 | Category | Element(s) | Status | Resolution / Reason |
 |----------|------------|--------|---------------------|
-| empty | ProjectLibraryModal (`list-collection`) | ✅ covered | When zero projects exist in `projects`, `ProjectLibraryModal` renders the documented `## Copywriting Contract` empty state heading and body with the `Create Project` action above. |
-| loading | Header (`nav`), ProjectLibraryModal (`list-collection`), RecoveryPromptModal (`interactive-control`) | ✅ covered | IndexedDB project open/duplicate/delete and recovery hydration disable interactive row/modal buttons with `aria-busy="true"` and descriptive progress labels (`Saving...`, `Restoring...`, `Discarding...`). |
-| error | ProjectLibraryModal (`list-collection`, `form`), RecoveryPromptModal (`interactive-control`), PresetsPanel (`interactive-control`) | ✅ covered | Quota exhaustion (`QuotaExceededError`), missing `mediaId` assets, corrupt `#recipe=` hashes, and invalid preset JSON render the documented `## Copywriting Contract` solution-oriented messages via `CenterStage` `setErrorBanner` (`role="alert"`) or `PresetsPanel` status/fallback notice (`role="status"`). |
-| populated | ProjectLibraryModal (`list-collection`), PresetsPanel (`interactive-control`) | ✅ covered | Saved projects render in a vertical list ordered by `updatedAt` descending showing project name, `Active` badge on `currentProjectId`, layer count, updated timestamp, and `Open Project` / `Rename Project` / `Duplicate Project` / `Delete Project` actions; `PresetsPanel` displays `Copy Recipe Link`, `Export Preset JSON`, and `Import Preset JSON`. |
-| partial | RecoveryPromptModal (`interactive-control`, `static-content`) | ✅ covered | When a `sessionStorage` crash snapshot differs from a saved permanent project revision, `RecoveryPromptModal` surfaces the project name and lets the user choose `Restore Unsaved Edits` or `Discard Unsaved Edits` without overwriting newer saved projects or deleting permanent project blobs. |
-| overflow | ProjectLibraryModal (`list-collection`), PresetsPanel (`interactive-control`) | ✅ covered | Project list constrains height (`max-h-[50vh] overflow-y-auto`) with themed scrollbars (`web/src/index.css`); `#recipe=` payloads exceeding `4096` characters trigger the documented `## Copywriting Contract` URL-length notice with a one-click `Export Preset JSON` fallback. |
-| zero-one-many | ProjectLibraryModal (`list-collection`) | ✅ covered | Layout handles 0 projects (empty state), 1 project (singular `1 layer` / `1 project`, deleting the sole project clears back to empty state or creates a clean `"Untitled Project"` workspace without crashing), and N projects (scrollable list with single active highlight). |
-| long-text | Header (`nav`), ProjectLibraryModal (`form`, `static-content`), PresetsPanel (`interactive-control`) | ✅ covered | Header trigger caps active project title at `max-w-[160px] truncate` with `title` tooltip; project row titles use `min-w-0 flex-1 truncate` and `maxLength={80}` on rename inputs; `PresetsPanel` status/fallback messages wrap within the `288px` left rail without horizontal overflow. |
+| empty | E2 ProjectLibraryModal (`list-collection`), E3 Create Project form (`form`), E5 PresetsPanel (`form`) | ✅ covered | When zero saved projects exist, `ProjectLibraryModal` renders the documented `## Copywriting Contract` empty state heading and body above the `Create Project` bar; an empty `Create Project` name input disables submit or defaults to `"Untitled Project"` without creating blank names; canceling `Import Preset JSON` file picker leaves existing presets untouched. |
+| loading | E1 Header (`nav`, `interactive-control`), E2/E3 ProjectLibraryModal (`list-collection`, `form`, `interactive-control`), E4 RecoveryPromptModal (`interactive-control`), E5 PresetsPanel (`interactive-control`, `form`) | ✅ covered | IndexedDB autosave displays `Saving...` / `Saved` in `Header`; project open/create/duplicate/delete, recovery restore/discard, and preset JSON import/export disable active trigger buttons with `aria-busy="true"` and progress labels (`Saving...`, `Restoring...`, `Discarding...`) until settled. |
+| error | E1 Header (`nav`), E2/E3 ProjectLibraryModal (`list-collection`, `form`), E4 RecoveryPromptModal (`interactive-control`), E5 PresetsPanel (`interactive-control`, `form`) | ✅ covered | `QuotaExceededError`, missing `mediaId` assets, corrupt `#recipe=` hashes, URL-over-4096-char failures, and invalid preset JSON render the documented `## Copywriting Contract` solution-oriented messages via `CenterStage` `setErrorBanner` (`role="alert"`) or `PresetsPanel` inline notice (`role="status"`). |
+| populated | E2 ProjectLibraryModal (`list-collection`) | ✅ covered | Saved projects render in a vertical list ordered by `updatedAt` descending showing project name, `Active` badge on `currentProjectId`, layer count, updated timestamp, and `Open Project` / `Rename Project` / `Duplicate Project` / `Delete Project` actions. |
+| partial | E2 ProjectLibraryModal (`list-collection`, `form`), E3 Create Project form (`form`), E5 PresetsPanel (`form`) | ✅ covered | Projects with missing/expired `mediaId` blobs still open with intact effect stack and keyframes while alerting the user via the `## Copywriting Contract` missing-media recovery message; `RecoveryPromptModal` separates unsaved session edits from permanent project revisions; partial/whitespace-only rename inputs reject commit and revert on `Escape`/blur. |
+| overflow | E1 Header (`nav`, `static-content`), E2 ProjectLibraryModal (`list-collection`, `static-content`), E4 RecoveryPromptModal (`static-content`), E5 PresetsPanel (`static-content`) | ✅ covered | `ProjectLibraryModal` project list constrains height (`max-h-[50vh] overflow-y-auto`) with themed scrollbars (`web/src/index.css`); `Header` project name truncates at `max-w-[160px]`; `#recipe=` payloads over `4096` characters trigger the documented fallback notice; modal containers cap viewport height with inner scroll on narrow/short screens. |
+| zero-one-many | E2 ProjectLibraryModal (`list-collection`) | ✅ covered | Layout handles 0 projects (empty state), 1 project (singular `1 layer` / `1 project`, deleting the sole project returns cleanly to the empty state or a fresh `"Untitled Project"` workspace), and N projects (scrollable list with single active highlight). |
+| long-text | E1 Header (`nav`, `static-content`), E2/E3 ProjectLibraryModal (`form`, `static-content`, `interactive-control`), E4 RecoveryPromptModal (`static-content`, `interactive-control`), E5 PresetsPanel (`static-content`, `interactive-control`) | ✅ covered | Header trigger caps active project title at `max-w-[160px] truncate` with `title` tooltip; project row titles use `min-w-0 flex-1 truncate` and `maxLength={80}` on create/rename inputs; modal descriptions and `PresetsPanel` status/fallback messages wrap cleanly without horizontal overflow. |
+
+<!-- Status vocabulary (locked by probe-core projectTruths):
+     ✅ covered   → a plain truth string lifted into must_haves.truths
+     🧪 backstop  → a flat scalar { statement, verification: backstop }
+     ⚠ unresolved → an explicit planner assumption
+     Rows are REPLACED (not appended) on a probe re-run — idempotent. -->
 
 ---
 
@@ -144,12 +153,12 @@ Applicable state considerations resolved: 8 covered, 0 backstop, 0 unresolved
 
 ## Checker Sign-Off
 
-- [ ] Dimension 1 Copywriting: PASS
-- [ ] Dimension 2 Visuals: PASS
-- [ ] Dimension 3 Color: PASS
-- [ ] Dimension 4 Typography: PASS
-- [ ] Dimension 5 Spacing: PASS
-- [ ] Dimension 6 Registry Safety: PASS
-- [ ] Dimension 7 Inventory Provenance: PASS
+- [x] Dimension 1 Copywriting: PASS
+- [x] Dimension 2 Visuals: PASS
+- [x] Dimension 3 Color: PASS
+- [x] Dimension 4 Typography: FLAG (non-blocking — 11px Label vs 12px Body accepted)
+- [x] Dimension 5 Spacing: PASS
+- [x] Dimension 6 Registry Safety: PASS
+- [x] Dimension 7 Inventory Provenance: PASS
 
-**Approval:** pending
+**Approval:** approved 2026-12-08
