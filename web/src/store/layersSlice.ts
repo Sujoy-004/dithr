@@ -48,6 +48,32 @@ export type LayersSliceCreator = (
   get: () => any
 ) => LayersSlice;
 
+const syncRootMediaFromLayer = (
+  layers: WorkspaceLayer[],
+  targetId: string | null
+): Record<string, any> => {
+  if (layers.length === 0) {
+    return { mediaType: null, mediaUrl: null, mediaName: null };
+  }
+  const target =
+    layers.find((l) => l.id === targetId) ??
+    layers.find((l) => l.mediaType) ??
+    layers[0];
+  if (!target?.mediaType) return {};
+  const patch: Record<string, any> = {
+    mediaType: target.mediaType,
+    mediaUrl: target.mediaSource?.url ?? null,
+    mediaName: target.mediaName,
+  };
+  if (target.mediaSource?.naturalWidth && target.mediaSource?.naturalHeight) {
+    patch.dimensions = {
+      width: target.mediaSource.naturalWidth,
+      height: target.mediaSource.naturalHeight,
+    };
+  }
+  return patch;
+};
+
 export const createLayersSlice: LayersSliceCreator = (set, get) => ({
   layers: [],
   activeLayerId: null,
@@ -155,6 +181,7 @@ export const createLayersSlice: LayersSliceCreator = (set, get) => ({
       activeLayerId: nextActiveId,
       activeStack: nextStack,
       selectedPassId: nextStack[0]?.instanceId ?? null,
+      ...syncRootMediaFromLayer(nextLayers, nextActiveId),
     });
 
     get().pruneLayerMedia?.(nextLayers);

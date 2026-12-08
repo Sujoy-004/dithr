@@ -1,4 +1,4 @@
-import { Fn, vec3, vec4, float } from 'three/tsl';
+import { Fn, vec3, vec4, float, mix } from 'three/tsl';
 import type {
   EffectDefinition,
   EffectCategory,
@@ -130,7 +130,7 @@ export function applyBlendMode(
       resultRgb = upstream.rgb.add(effectCol.rgb).min(1.0);
     }
 
-    const mixedRgb = upstream.rgb.mix(resultRgb, intensityNode);
+    const mixedRgb = mix(upstream.rgb, resultRgb, intensityNode);
     return vec4(mixedRgb, upstream.a ?? float(1.0));
   })();
 }

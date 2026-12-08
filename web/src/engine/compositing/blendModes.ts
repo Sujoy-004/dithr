@@ -15,6 +15,7 @@ import {
   sin,
   step,
   texture,
+  mix,
 } from 'three/tsl';
 import type { BlendMode } from '../registry/types';
 
@@ -87,7 +88,7 @@ export function buildLayerCompositeNode(
     }
 
     // 8. Porter-Duff Over composite in linear light
-    const finalRgb = baseCol.mix(blendedCol, effectiveAlpha);
+    const finalRgb = mix(baseCol, blendedCol, effectiveAlpha);
     const baseA = baseNode.a ?? float(1.0);
     const finalA = effectiveAlpha.add(baseA.mul(float(1.0).sub(effectiveAlpha)));
 

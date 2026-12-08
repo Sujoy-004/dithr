@@ -153,6 +153,7 @@ test.describe('Shader Engine 2.0 Visual Verification & Composable Stack', () => 
     expect(state.selectedPassId).toBeNull();
     expect(state.effect).toBeNull();
 
+    await page.getByRole('tab', { name: 'Effects tab' }).click();
     await expect(page.getByText('Original media (no active shaders)')).toBeVisible();
     // ASCII ramp presets are hidden until an ascii/matrix/threeD pass is active
     await expect(page.getByText('ASCII ramp presets')).not.toBeVisible();
@@ -235,6 +236,7 @@ test.describe('Shader Engine 2.0 Visual Verification & Composable Stack', () => 
   test('3. UI workflow: click shader, + Stack (dither -> vhs, ascii -> vhs), reorder, toggle, Clear all', async ({
     page,
   }) => {
+    await page.getByRole('tab', { name: 'Effects tab' }).click();
     const shaderList = page.getByRole('list', { name: 'Shader list' });
 
     // 1. Click 'dither' row -> single effect active
@@ -274,6 +276,7 @@ test.describe('Shader Engine 2.0 Visual Verification & Composable Stack', () => 
 
     // 5. Clear all -> back to empty passthrough
     await page.getByRole('button', { name: 'Clear all shaders' }).click();
+    await page.getByRole('tab', { name: 'Effects tab' }).click();
     await expect(page.getByText('Original media (no active shaders)')).toBeVisible();
     const clearedFrame = await sampleCanvasFrame(page);
     expect(clearedFrame.hasNaN).toBe(false);

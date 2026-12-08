@@ -682,9 +682,9 @@ export default function CenterStage() {
         syncRenderLoopRef.current?.();
       } else if (!layer.mediaType) {
         pipeline.setLayerSourceTexture(layer.id, null);
-        syncRenderLoopRef.current?.();
       }
     }
+    syncRenderLoopRef.current?.();
   }, [layers, webcamActive]);
 
   useEffect(() => {

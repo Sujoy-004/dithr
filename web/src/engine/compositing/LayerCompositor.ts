@@ -484,12 +484,16 @@ export class LayerCompositor {
         displayMesh
       );
 
+      const layerCount = visibleLayers.length;
+      const singleLayerDirect = layerCount === 1 && !hasPost;
+
       // Accumulator target A: composite Layer 0 over standby canvas background
-      let accumulatorTarget: THREE.RenderTarget = this.passPool.acquire(
-        width,
-        height,
-        { format: THREE.RGBAFormat, type: THREE.HalfFloatType }
-      );
+      let accumulatorTarget: THREE.RenderTarget | null = singleLayerDirect
+        ? null
+        : this.passPool.acquire(width, height, {
+            format: THREE.RGBAFormat,
+            type: THREE.HalfFloatType,
+          });
 
       const baseMaterialEntry = this.getOrCreateBaseCompositeMaterial(layer0);
       baseMaterialEntry.layerTextureNode.value = layer0Output;
@@ -505,11 +509,10 @@ export class LayerCompositor {
       baseMaterialEntry.opacityUniform.value = layer0.opacity;
 
       displayMesh.material = baseMaterialEntry.material;
-      renderer.setRenderTarget(accumulatorTarget);
+      renderer.setRenderTarget(singleLayerDirect ? destinationTarget : accumulatorTarget);
       renderer.render(scene, camera);
 
       // 2. Ping-pong bottom-up accumulation for subsequent layers (i >= 1)
-      const layerCount = visibleLayers.length;
       for (let i = 1; i < layerCount; i++) {
         const layer = visibleLayers[i];
         const runtime = this.layerRuntimes.get(layer.id);
@@ -533,7 +536,7 @@ export class LayerCompositor {
             });
 
         const blendMaterialEntry = this.getOrCreateBlendCompositeMaterial(layer);
-        blendMaterialEntry.baseTextureNode.value = accumulatorTarget.texture;
+        blendMaterialEntry.baseTextureNode.value = accumulatorTarget!.texture;
         blendMaterialEntry.layerTextureNode.value = layerOutput;
         blendMaterialEntry.positionUniform.value.set(
           layer.transform.position.x,
@@ -551,7 +554,9 @@ export class LayerCompositor {
         renderer.render(scene, camera);
 
         // Recycle accumulatorTarget back to PassPool
-        this.passPool.release(accumulatorTarget);
+        if (accumulatorTarget) {
+          this.passPool.release(accumulatorTarget);
+        }
 
         if (!renderDirectToFinal && targetB) {
           accumulatorTarget = targetB;
@@ -559,7 +564,7 @@ export class LayerCompositor {
       }
 
       // 3. Post-processing finishing pass if active
-      if (hasPost && postProcess) {
+      if (hasPost && postProcess && accumulatorTarget) {
         if (!this.cachedPostMaterial) {
           this.postInputTextureNode = texture(this.dummyTexture);
           const postColor = buildPostProcessNode(
