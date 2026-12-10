@@ -1,5 +1,7 @@
 /** Preset Sharing Tests — 04-03: VersionedPresetEnvelope_v1, legacy compat, #recipe= round-trip, 4096 ceiling, sanitization. */
-import { describe, it, expect } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import LZString from 'lz-string';
 import {
   MAX_RECIPE_URL_LENGTH,
@@ -15,6 +17,27 @@ import { BUILTIN_STUDIO_PRESETS } from '../store/studioPresets';
 import { getEffectDefinition } from '../engine/registry/index';
 import { DEFAULT_TONE, DEFAULT_ASCII, DEFAULT_PROCESSING, DEFAULT_POST_PROCESSING } from '../store/defaults';
 import type { StudioPreset } from '../types/studio';
+import { useStudioStore } from '../store/useStudioStore';
+import PresetsPanel from '../components/panels/PresetsPanel';
+import { downloadText } from '../export/download';
+
+const hoisted = vi.hoisted(() => ({ forceExceed: false }));
+
+vi.mock('../export/download', () => ({
+  downloadText: vi.fn(),
+  downloadBlob: vi.fn(),
+}));
+
+vi.mock('../services/presetSharing', async (importOriginal) => {
+  const actual = await importOriginal<any>();
+  return {
+    ...actual,
+    encodeRecipeUrl: (...args: any[]) =>
+      hoisted.forceExceed
+        ? { ok: false, url: 'https://x.test/studio/#recipe=big', length: 5000, exceedsLimit: true }
+        : actual.encodeRecipeUrl(...args),
+  };
+});
 
 function makePreset(overrides: Partial<StudioPreset> = {}): StudioPreset {
   const builtin = structuredClone(BUILTIN_STUDIO_PRESETS[0]);
@@ -201,5 +224,103 @@ describe('encodeRecipeUrl / decodeRecipeFromHash', () => {
 
     const huge = LZString.compressToEncodedURIComponent('x'.repeat(MAX_DECOMPRESSED_BYTES + 1));
     expect(decodeRecipeFromHash('#recipe=' + huge)).toBeNull();
+  });
+});
+
+describe('04-03 Task 3 store + PresetsPanel', () => {
+  beforeEach(() => {
+    hoisted.forceExceed = false;
+    vi.mocked(downloadText).mockClear();
+    localStorage.clear();
+    useStudioStore.setState({
+      customPresets: [],
+      activePresetId: null,
+      activeStack: [],
+      layers: [
+        {
+          id: 'l1',
+          name: 'Layer',
+          mediaId: 'm1',
+          mediaType: 'image',
+          mediaName: 'art.png',
+          mediaSource: { type: 'image', url: 'blob:live', mediaId: 'm1' },
+          transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0 },
+          opacity: 1,
+          blendMode: 'normal',
+          visible: true,
+          locked: false,
+          stack: [],
+        },
+      ],
+      activeLayerId: 'l1',
+      mediaUrl: 'blob:live',
+      mediaType: 'image',
+      tracks: [{ id: 'trk1' }],
+      timeline: { currentTimeMs: 0, durationMs: 5000, fps: 60, isLooping: true, tracks: [{ id: 'trk1' }] },
+      tone: { ...DEFAULT_TONE },
+      ascii: { ...DEFAULT_ASCII },
+      processing: { ...DEFAULT_PROCESSING },
+      postProcessing: structuredClone(DEFAULT_POST_PROCESSING),
+    } as any);
+  });
+
+  it('applyRecipePreset preserves loaded media and timeline tracks (D-13)', () => {
+    const preset = makePreset();
+    useStudioStore.getState().applyRecipePreset(preset);
+    const s = useStudioStore.getState();
+    expect(s.layers[0].mediaId).toBe('m1');
+    expect(s.layers[0].mediaSource?.url).toBe('blob:live');
+    expect(s.mediaUrl).toBe('blob:live');
+    expect(s.mediaType).toBe('image');
+    expect(s.timeline.tracks).toEqual([{ id: 'trk1' }]);
+    expect(s.activeStack).toHaveLength(preset.stack.length);
+    expect(s.tone).toEqual(preset.tone);
+    expect(s.layers[0].stack).toEqual(s.activeStack);
+  });
+
+  it('exportSinglePreset emits a versioned envelope for the current state', () => {
+    const json = useStudioStore.getState().exportSinglePreset();
+    const parsed = JSON.parse(json);
+    expect(parsed.schema).toBe('dithr-preset');
+    expect(parsed.version).toBe(1);
+    expect(parsed.presets).toHaveLength(1);
+  });
+
+  it('invalid JSON import leaves existing customPresets unchanged', () => {
+    const existing = [makePreset()];
+    useStudioStore.setState({ customPresets: structuredClone(existing) } as any);
+    const before = structuredClone(useStudioStore.getState().customPresets);
+    expect(useStudioStore.getState().importCustomPresets('not valid json')).toBe(0);
+    expect(useStudioStore.getState().importCustomPresets('{"foo":"bar"}')).toBe(0);
+    expect(useStudioStore.getState().importCustomPresets('[]')).toBe(0);
+    expect(useStudioStore.getState().customPresets).toEqual(before);
+  });
+
+  it('PresetsPanel Copy Recipe Link writes /studio/#recipe= to the clipboard', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(React.createElement(PresetsPanel));
+    fireEvent.click(screen.getByRole('button', { name: /Copy Recipe Link/i }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/studio/#recipe='));
+    expect(screen.getByText('Copied recipe link')).toBeDefined();
+  });
+
+  it('oversized recipe shows the 4096 warning and one-click Export Preset JSON fallback', () => {
+    hoisted.forceExceed = true;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(React.createElement(PresetsPanel));
+    fireEvent.click(screen.getByRole('button', { name: /Copy Recipe Link/i }));
+
+    const status = screen.getByRole('status');
+    expect(within(status).getByText(/Recipe link exceeds 4096 characters/i)).toBeDefined();
+    expect(writeText).not.toHaveBeenCalled();
+
+    fireEvent.click(within(status).getByRole('button', { name: /Export Preset JSON/i }));
+    expect(downloadText).toHaveBeenCalledWith(
+      expect.stringContaining('"schema": "dithr-preset"'),
+      expect.stringContaining('.json'),
+      expect.anything()
+    );
   });
 });

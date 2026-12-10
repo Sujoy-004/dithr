@@ -80,6 +80,12 @@ import {
 } from '../services/projectStorage';
 import { clearSession, SESSION_STORAGE_KEY } from '../services/sessionRecovery';
 import { syncAutosaveBaseline } from '../services/autosaveCoordinator';
+import {
+  extractPresetCandidates,
+  isPresetLike,
+  sanitizeAndNormalizePreset,
+  serializePresetsEnvelope,
+} from '../services/presetSharing';
 
 export {
   DEFAULT_TONE,
@@ -202,6 +208,8 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   deleteCustomPreset: (id: string) => void;
   importCustomPresets: (json: string) => number;
   exportCustomPresets: () => string;
+  exportSinglePreset: (id?: string) => string;
+  applyRecipePreset: (preset: StudioPreset) => void;
 
   // Theme (STUDIO-03)
   theme: ThemeMode;
@@ -424,8 +432,9 @@ function readStoredPresets(): StudioPreset[] {
   try {
     const raw = localStorage.getItem(PRESET_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter(isPresetLike).map(normalizePreset) : [];
+    return extractPresetCandidates(raw)
+      .filter(isPresetLike)
+      .map((value) => sanitizeAndNormalizePreset(value));
   } catch {
     return [];
   }
@@ -438,40 +447,6 @@ function persistPresets(presets: StudioPreset[]): void {
   } catch {
     // ignore quota/security errors
   }
-}
-
-function isPresetLike(value: any): boolean {
-  return !!value && typeof value === 'object' && typeof value.name === 'string' && Array.isArray(value.stack);
-}
-
-function normalizePreset(value: any): StudioPreset {
-  return {
-    id: typeof value.id === 'string' && value.id ? value.id : `custom-${generateInstanceId('preset')}`,
-    name: String(value.name || 'Untitled'),
-    builtIn: false,
-    stack: value.stack.map((entry: any) => ({
-      effectId: canonicalizeEffectId(String(entry.effectId)),
-      enabled: entry.enabled !== false,
-      intensity: typeof entry.intensity === 'number' ? entry.intensity : 1,
-      blendMode: entry.blendMode ?? 'normal',
-      parameters: { ...(entry.parameters ?? {}) },
-    })),
-    tone: { ...DEFAULT_TONE, ...(value.tone ?? {}) },
-    ascii: { ...DEFAULT_ASCII, ...(value.ascii ?? {}) },
-    processing: { ...DEFAULT_PROCESSING, ...(value.processing ?? {}) },
-    postProcessing: {
-      bloom: { ...DEFAULT_POST_PROCESSING.bloom, ...(value.postProcessing?.bloom ?? {}) },
-      grain: { ...DEFAULT_POST_PROCESSING.grain, ...(value.postProcessing?.grain ?? {}) },
-      chromatic: { ...DEFAULT_POST_PROCESSING.chromatic, ...(value.postProcessing?.chromatic ?? {}) },
-      scanlines: { ...DEFAULT_POST_PROCESSING.scanlines, ...(value.postProcessing?.scanlines ?? {}) },
-      vignette: { ...DEFAULT_POST_PROCESSING.vignette, ...(value.postProcessing?.vignette ?? {}) },
-      crtCurve: { ...DEFAULT_POST_PROCESSING.crtCurve, ...(value.postProcessing?.crtCurve ?? {}) },
-      phosphor: { ...DEFAULT_POST_PROCESSING.phosphor, ...(value.postProcessing?.phosphor ?? {}) },
-    },
-    studioTheme: (STUDIO_THEME_ORDER as readonly string[]).includes(value.studioTheme)
-      ? (value.studioTheme as StudioTheme)
-      : undefined,
-  };
 }
 
 function materializeStack(entries: StudioPreset['stack']): ActiveEffectPass[] {
@@ -1534,19 +1509,9 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   },
 
   importCustomPresets: (json) => {
-    let parsed: any;
-    try {
-      parsed = JSON.parse(json);
-    } catch {
-      return 0;
-    }
-    const candidates = Array.isArray(parsed) ? parsed : parsed?.presets;
-    if (!Array.isArray(candidates)) return 0;
-
-    const imported = candidates.filter(isPresetLike).map((value) => ({
-      ...normalizePreset(value),
-      builtIn: false,
-    }));
+    const imported = extractPresetCandidates(json)
+      .filter(isPresetLike)
+      .map((value) => sanitizeAndNormalizePreset(value));
     if (imported.length === 0) return 0;
 
     const merged = [...get().customPresets];
@@ -1560,7 +1525,51 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     return imported.length;
   },
 
-  exportCustomPresets: () => JSON.stringify(get().customPresets, null, 2),
+  exportCustomPresets: () => serializePresetsEnvelope(get().customPresets),
+
+  exportSinglePreset: (id) => {
+    if (id) {
+      const found = [...get().customPresets, ...BUILTIN_STUDIO_PRESETS].find((p) => p.id === id);
+      if (found) return serializePresetsEnvelope([found]);
+    }
+    const s = get();
+    const preset: StudioPreset = {
+      id: s.activePresetId ?? 'recipe-current',
+      name: 'Current Look',
+      ...snapshotFromState(s),
+    };
+    return serializePresetsEnvelope([preset]);
+  },
+
+  applyRecipePreset: (preset) => {
+    const clean = sanitizeAndNormalizePreset(preset);
+    get().commitDiscreteAction();
+    const stack = materializeStack(clean.stack);
+    const activeId = get().activeLayerId;
+    const nextLayers = get().layers.map((l: WorkspaceLayer) =>
+      l.id === activeId ? { ...l, stack } : l
+    );
+    activePipeline?.syncLayers(nextLayers, get().activeTier);
+    activePipeline?.syncStack(stack, get().activeTier);
+    activePipeline?.updateTone(clean.tone);
+    activePipeline?.updateProcessing(clean.processing);
+    activePipeline?.updatePostProcessing(clean.postProcessing);
+    activePipeline?.updateAscii(clean.ascii);
+    // Visual-only application (D-13): mediaId/mediaSource/mediaUrl, layer
+    // transforms/order, and timeline tracks are never touched.
+    set({
+      layers: nextLayers,
+      activeStack: stack,
+      selectedPassId: stack[0]?.instanceId ?? null,
+      effect: stack[0] ? toUiEffectMode(stack[0].effectId) : null,
+      tone: { ...clean.tone },
+      ascii: { ...clean.ascii },
+      processing: { ...clean.processing },
+      postProcessing: structuredClone(clean.postProcessing),
+      activePresetId: clean.id,
+    });
+    if (clean.studioTheme) get().setStudioTheme(clean.studioTheme);
+  },
 
   theme: readStoredTheme() === 'light' ? 'light' : 'dark',
   studioTheme: readStoredTheme(),

@@ -9,6 +9,7 @@ import {
 } from './services/sessionRecovery';
 import { getProject, setLastActiveProjectId } from './services/projectStorage';
 import { scheduleProjectSave, startAutosaveCoordinator } from './services/autosaveCoordinator';
+import { decodeRecipeFromHash } from './services/presetSharing';
 import Header from './components/layout/Header';
 import LeftRail from './components/layout/LeftRail';
 import CenterStage from './components/layout/CenterStage';
@@ -17,6 +18,26 @@ import MobileSheet from './components/layout/MobileSheet';
 import ExportQueueDrawer from './components/panels/ExportQueueDrawer';
 import RecoveryPromptModal from './components/modals/RecoveryPromptModal';
 import ProjectLibraryModal from './components/modals/ProjectLibraryModal';
+
+/**
+ * Apply a #recipe=... URL hash as a visual-only recipe (04-03, D-13).
+ * Runs after startup media hydration so loaded media is preserved; corrupt
+ * tokens surface the UI-SPEC banner without touching the workspace.
+ */
+function applyHashRecipe(hash: string): void {
+  if (!hash.startsWith('#recipe=')) return;
+  const recipe = decodeRecipeFromHash(hash);
+  const store = useStudioStore.getState();
+  if (recipe) {
+    store.applyRecipePreset(recipe);
+  } else {
+    store.setErrorBanner({
+      title: 'Recipe link could not be loaded',
+      detail: 'The shared #recipe= URL is incomplete or corrupted.',
+      recovery: 'Request a fresh recipe link or import a .json preset file instead.',
+    });
+  }
+}
 
 /**
  * Studio shell: desktop three-column workspace (LeftRail / CenterStage / RightRail),
@@ -54,20 +75,25 @@ export default function App() {
     void useStudioStore.getState().refreshProjects();
     let cancelled = false;
     void (async () => {
-      if (!hasRecoverableSession()) return;
-      const recovered = await loadSession();
-      if (!recovered || cancelled) return;
-      const savedProject = recovered.state.projectId
-        ? await getProject(recovered.state.projectId)
-        : null;
-      if (cancelled) return;
-      const decision = reconcileRecoveryWithProject(recovered.state, savedProject);
-      if (decision === 'prompt') {
-        setRecoveryMeta({ projectName: savedProject?.name ?? null, hasSavedProject: Boolean(savedProject) });
-        setRecoveryOpen(true);
-      } else if (decision === 'discard_stale') {
-        await clearSession();
+      if (hasRecoverableSession()) {
+        const recovered = await loadSession();
+        if (recovered && !cancelled) {
+          const savedProject = recovered.state.projectId
+            ? await getProject(recovered.state.projectId)
+            : null;
+          if (!cancelled) {
+            const decision = reconcileRecoveryWithProject(recovered.state, savedProject);
+            if (decision === 'prompt') {
+              setRecoveryMeta({ projectName: savedProject?.name ?? null, hasSavedProject: Boolean(savedProject) });
+              setRecoveryOpen(true);
+            } else if (decision === 'discard_stale') {
+              await clearSession();
+            }
+          }
+        }
       }
+      // #recipe= applies last, on top of hydrated media (Pitfall 4, D-13).
+      if (!cancelled) applyHashRecipe(window.location.hash);
     })();
     return () => {
       cancelled = true;
@@ -89,6 +115,12 @@ export default function App() {
 
   // Durable debounced project autosave + crash snapshot (04-02, PERSIST-02).
   useEffect(() => startAutosaveCoordinator(), []);
+
+  useEffect(() => {
+    const onHashChange = () => applyHashRecipe(window.location.hash);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const handleRestoreSession = async () => {
     const store = useStudioStore.getState();

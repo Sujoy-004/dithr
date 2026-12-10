@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
-import { Download, Save, Trash2, Upload } from 'lucide-react';
+import { Download, Link2, Save, Trash2, Upload } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { BUILTIN_STUDIO_PRESETS } from '../../store/studioPresets';
 import { downloadText } from '../../export/download';
+import { encodeRecipeUrl, serializePresetsEnvelope } from '../../services/presetSharing';
+import type { StudioPreset } from '../../types/studio';
 
 /**
  * Grainrad-style Presets section: six built-in looks, user presets saved to
@@ -17,9 +19,12 @@ export default function PresetsPanel() {
   const deleteCustomPreset = useStudioStore((s) => s.deleteCustomPreset);
   const importCustomPresets = useStudioStore((s) => s.importCustomPresets);
   const exportCustomPresets = useStudioStore((s) => s.exportCustomPresets);
+  const exportSinglePreset = useStudioStore((s) => s.exportSinglePreset);
 
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
+  const [recipeWarning, setRecipeWarning] = useState(false);
+  const [recipePreset, setRecipePreset] = useState<StudioPreset | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const flash = (text: string) => {
@@ -40,6 +45,43 @@ export default function PresetsPanel() {
       'application/json;charset=utf-8'
     );
     flash('Exported presets JSON');
+  };
+
+  const handleCopyRecipe = (preset: StudioPreset) => {
+    const result = encodeRecipeUrl(preset, window.location.origin);
+    if (result.ok) {
+      setRecipeWarning(false);
+      setRecipePreset(null);
+      try {
+        void navigator.clipboard?.writeText(result.url).catch(() => undefined);
+      } catch {
+        // Clipboard unavailable in this context; the link can still be exported as JSON.
+      }
+      flash('Copied recipe link');
+    } else {
+      setRecipePreset(preset);
+      setRecipeWarning(true);
+      setMessage('');
+    }
+  };
+
+  const handleCopyCurrentRecipe = () => {
+    try {
+      const envelope = JSON.parse(exportSinglePreset());
+      const preset = envelope?.presets?.[0] as StudioPreset | undefined;
+      if (preset) handleCopyRecipe(preset);
+    } catch {
+      setRecipeWarning(true);
+    }
+  };
+
+  const handleExportSingle = (preset: StudioPreset) => {
+    downloadText(
+      serializePresetsEnvelope([preset]),
+      `dithr-preset-${preset.id}.json`,
+      'application/json;charset=utf-8'
+    );
+    flash('Exported preset JSON');
   };
 
   return (
@@ -109,6 +151,24 @@ export default function PresetsPanel() {
                 </span>
                 <button
                   type="button"
+                  onClick={() => handleCopyRecipe(preset)}
+                  aria-label={`Copy recipe link for ${preset.name}`}
+                  title="Copy Recipe Link"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center text-dim hover:text-max"
+                >
+                  <Link2 size={11} aria-hidden />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportSingle(preset)}
+                  aria-label={`Export preset JSON for ${preset.name}`}
+                  title="Export Preset JSON"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center text-dim hover:text-max"
+                >
+                  <Download size={11} aria-hidden />
+                </button>
+                <button
+                  type="button"
                   onClick={() => deleteCustomPreset(preset.id)}
                   aria-label={`Delete preset ${preset.name}`}
                   title="Delete preset"
@@ -149,6 +209,7 @@ export default function PresetsPanel() {
         <button
           type="button"
           onClick={handleExport}
+          aria-label="Export Preset JSON"
           className="flex h-7 flex-1 items-center justify-center gap-1 border border-hairline bg-raised text-[11px] text-default hover:border-border-strong hover:text-highlight"
         >
           <Download size={11} aria-hidden />
@@ -157,6 +218,7 @@ export default function PresetsPanel() {
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
+          aria-label="Import Preset JSON"
           className="flex h-7 flex-1 items-center justify-center gap-1 border border-hairline bg-raised text-[11px] text-default hover:border-border-strong hover:text-highlight"
         >
           <Upload size={11} aria-hidden />
@@ -172,10 +234,38 @@ export default function PresetsPanel() {
             e.target.value = '';
             if (!file) return;
             const count = importCustomPresets(await file.text());
-            flash(count > 0 ? `Imported ${count} preset(s)` : 'No presets found in file');
+            flash(count > 0 ? `Imported ${count} preset(s)` : 'No valid presets found in file');
           }}
         />
       </div>
+
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={handleCopyCurrentRecipe}
+          className="flex h-7 flex-1 items-center justify-center gap-1 border border-hairline bg-raised text-[11px] text-default hover:border-border-strong hover:text-highlight"
+        >
+          <Link2 size={11} aria-hidden />
+          <span>Copy Recipe Link</span>
+        </button>
+      </div>
+
+      {recipeWarning && recipePreset && (
+        <div role="status" className="border border-hairline bg-raised px-2 py-2 text-[11px] leading-relaxed text-default">
+          <p className="font-semibold text-highlight">Recipe link exceeds 4096 characters</p>
+          <p className="mt-1 text-dim">
+            This visual configuration is too large for a shareable URL. Select "Export Preset JSON" to share it as a portable .json file.
+          </p>
+          <button
+            type="button"
+            onClick={() => handleExportSingle(recipePreset)}
+            className="mt-2 flex h-7 items-center justify-center gap-1 border border-hairline bg-base px-2 text-[11px] text-default hover:border-border-strong hover:text-highlight"
+          >
+            <Download size={11} aria-hidden />
+            <span>Export Preset JSON</span>
+          </button>
+        </div>
+      )}
 
       {message && (
         <div role="status" aria-live="polite" className="text-[11px] text-highlight">

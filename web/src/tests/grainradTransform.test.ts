@@ -237,8 +237,10 @@ describe('Grainrad Transformation: Built-in & Custom Studio Presets', () => {
     const json = store.exportCustomPresets();
     expect(json).toContain('My Green Terminal');
     const parsed = JSON.parse(json);
-    expect(Array.isArray(parsed)).toBe(true);
-    expect(parsed[0].id).toBe(customId);
+    expect(parsed.schema).toBe('dithr-preset');
+    expect(parsed.version).toBe(1);
+    expect(Array.isArray(parsed.presets)).toBe(true);
+    expect(parsed.presets[0].id).toBe(customId);
 
     // 3. Delete custom preset
     store.deleteCustomPreset(customId);
@@ -249,6 +251,12 @@ describe('Grainrad Transformation: Built-in & Custom Studio Presets', () => {
     const count = store.importCustomPresets(json);
     expect(count).toBe(1);
     expect(useStudioStore.getState().customPresets).toHaveLength(1);
+    expect(useStudioStore.getState().customPresets[0].id).toBe(customId);
+
+    // 4b. Legacy bare-array backwards compatibility (04-03, D-10)
+    store.deleteCustomPreset(customId);
+    const legacyCount = store.importCustomPresets(JSON.stringify([parsed.presets[0]]));
+    expect(legacyCount).toBe(1);
     expect(useStudioStore.getState().customPresets[0].id).toBe(customId);
 
     // 5. Corrupt / invalid JSON import resilience
