@@ -59,6 +59,12 @@ export async function getDb(): Promise<IDBPDatabase<any> | null> {
         cachedDb = null;
         dbPromise = null;
       },
+      blocked() {
+        // Review L-2: another tab holds an older connection open; this
+        // openDB call stays pending until it closes. Surface it instead of
+        // silently stalling every persistence caller behind the queue.
+        console.warn('[SessionRecovery] IndexedDB open blocked by another tab; persistence is paused until it closes.');
+      },
     })
       .then((db) => {
         cachedDb = db;
@@ -66,6 +72,7 @@ export async function getDb(): Promise<IDBPDatabase<any> | null> {
       })
       .catch((err) => {
         console.warn('[SessionRecovery] Failed to open IndexedDB:', err);
+        dbPromise = null; // allow a later call to retry (review L-2)
         return null;
       });
   }
@@ -337,17 +344,18 @@ export async function collectProtectedMediaIds(
 ): Promise<Set<string>> {
   const protectedIds = new Set<string>();
   if (hasProjectsStore) {
-    try {
-      const records = (await tx.objectStore(PROJECTS_STORE).getAll()) ?? [];
-      for (const p of records) {
-        for (const id of p?.mediaIds ?? []) {
-          if (typeof id === 'string' && id.length > 0) protectedIds.add(id);
-        }
-        for (const layer of p?.state?.layers ?? []) {
-          if (typeof layer?.mediaId === 'string' && layer.mediaId.length > 0) protectedIds.add(layer.mediaId);
-        }
+    // Fail closed (review M-5): if permanent projects cannot be read, let
+    // the rejection abort the caller's transaction/purge instead of
+    // shrinking the protected set to recovery-only and evicting project media.
+    const records = (await tx.objectStore(PROJECTS_STORE).getAll()) ?? [];
+    for (const p of records) {
+      for (const id of p?.mediaIds ?? []) {
+        if (typeof id === 'string' && id.length > 0) protectedIds.add(id);
       }
-    } catch { /* projects unreadable: fall through to recovery ids */ }
+      for (const layer of p?.state?.layers ?? []) {
+        if (typeof layer?.mediaId === 'string' && layer.mediaId.length > 0) protectedIds.add(layer.mediaId);
+      }
+    }
   }
   for (const id of readRecoveryMediaIds()) protectedIds.add(id);
   return protectedIds;

@@ -302,7 +302,8 @@ describe('04-03 Task 3 store + PresetsPanel', () => {
     render(React.createElement(PresetsPanel));
     fireEvent.click(screen.getByRole('button', { name: /Copy Recipe Link/i }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/studio/#recipe='));
-    expect(screen.getByText('Copied recipe link')).toBeDefined();
+    // Review M-6: the success message only shows after the clipboard write resolves.
+    expect(await screen.findByText('Copied recipe link')).toBeDefined();
   });
 
   it('oversized recipe shows the 4096 warning and one-click Export Preset JSON fallback', () => {

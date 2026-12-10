@@ -67,21 +67,64 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, value));
 }
 
+/**
+ * Per-field numeric ranges mirroring the UI slider bounds (review M-2), keyed
+ * by dotted section path. Untrusted finite numbers outside a field's domain
+ * are clamped rather than passed through to shader/UI consumers.
+ */
+const SECTION_NUMERIC_RANGES: Record<string, readonly [number, number]> = {
+  'tone.brightness': [0, 2],
+  'tone.contrast': [0, 2],
+  'tone.saturation': [0, 2],
+  'tone.hueRotation': [-180, 180],
+  'tone.sharpness': [0, 1],
+  'tone.gamma': [0.1, 3],
+  'processing.brightnessMap': [0, 1],
+  'processing.edgeEnhance': [0, 1],
+  'processing.blur': [0, 1],
+  'processing.quantizeColors': [0, 16],
+  'ascii.cellScale': [1, 64],
+  'ascii.charSpacing': [0, 64],
+  'ascii.charAspect': [0.1, 2],
+  'postProcessing.bloom.threshold': [0, 1],
+  'postProcessing.bloom.intensity': [0, 2],
+  'postProcessing.grain.intensity': [0, 1],
+  'postProcessing.grain.size': [1, 8],
+  'postProcessing.grain.speed': [0, 5],
+  'postProcessing.chromatic.offset': [0, 12],
+  'postProcessing.scanlines.opacity': [0, 1],
+  'postProcessing.scanlines.spacing': [1, 12],
+  'postProcessing.vignette.intensity': [0, 1],
+  'postProcessing.vignette.radius': [0.1, 1],
+  'postProcessing.crtCurve.amount': [0, 0.6],
+  'postProcessing.phosphor.intensity': [0, 1],
+};
+
 /** Rebuild a settings section from the defaults' key set only (allow-list by construction). */
-function sanitizeSection<T extends Record<string, any>>(defaults: T, raw: unknown): T {
+function sanitizeSection<T extends Record<string, any>>(
+  defaults: T,
+  raw: unknown,
+  prefix = ''
+): T {
   const source: Record<string, any> =
     raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
   const out: Record<string, any> = {};
   for (const [key, defVal] of Object.entries(defaults)) {
     const v = source[key];
+    const path = prefix ? `${prefix}.${key}` : key;
     if (typeof defVal === 'number') {
-      out[key] = typeof v === 'number' && Number.isFinite(v) ? v : defVal;
+      const range = SECTION_NUMERIC_RANGES[path];
+      out[key] = range
+        ? clampNumber(v, defVal, range[0], range[1])
+        : typeof v === 'number' && Number.isFinite(v)
+          ? v
+          : defVal;
     } else if (typeof defVal === 'boolean') {
       out[key] = typeof v === 'boolean' ? v : defVal;
     } else if (typeof defVal === 'string') {
       out[key] = typeof v === 'string' ? v : defVal;
     } else if (defVal && typeof defVal === 'object') {
-      out[key] = sanitizeSection(defVal as Record<string, any>, v);
+      out[key] = sanitizeSection(defVal as Record<string, any>, v, path);
     } else {
       out[key] = defVal;
     }
@@ -136,7 +179,7 @@ export function sanitizeAndNormalizePreset(value: unknown): StudioPreset {
   const v: Record<string, any> =
     value && typeof value === 'object' ? (value as Record<string, any>) : {};
 
-  const ascii = sanitizeSection(DEFAULT_ASCII, v.ascii);
+  const ascii = sanitizeSection(DEFAULT_ASCII, v.ascii, 'ascii');
   if (!RAMP_PRESETS.includes(ascii.rampPreset)) {
     ascii.rampPreset = DEFAULT_ASCII.rampPreset;
   }
@@ -153,10 +196,10 @@ export function sanitizeAndNormalizePreset(value: unknown): StudioPreset {
     name: String(typeof v.name === 'string' && v.name ? v.name : 'Untitled').slice(0, 120),
     builtIn: false,
     stack: sanitizeStack(v.stack),
-    tone: sanitizeSection(DEFAULT_TONE, v.tone),
+    tone: sanitizeSection(DEFAULT_TONE, v.tone, 'tone'),
     ascii,
-    processing: sanitizeSection(DEFAULT_PROCESSING, v.processing),
-    postProcessing: sanitizeSection(DEFAULT_POST_PROCESSING, v.postProcessing),
+    processing: sanitizeSection(DEFAULT_PROCESSING, v.processing, 'processing'),
+    postProcessing: sanitizeSection(DEFAULT_POST_PROCESSING, v.postProcessing, 'postProcessing'),
     ...(studioTheme ? { studioTheme } : {}),
   };
 }
@@ -188,7 +231,7 @@ export function extractPresetCandidates(rawJson: string): unknown[] {
     if (
       parsed.schema === PRESET_SCHEMA_ID &&
       typeof parsed.version === 'number' &&
-      parsed.version <= PRESET_SCHEMA_VERSION &&
+      parsed.version === PRESET_SCHEMA_VERSION &&
       Array.isArray(parsed.presets)
     ) {
       return parsed.presets;
@@ -208,7 +251,10 @@ export interface RecipeEncodeResult {
 export function encodeRecipeUrl(
   preset: StudioPreset,
   origin: string,
-  maxLength = MAX_RECIPE_URL_LENGTH
+  maxLength = MAX_RECIPE_URL_LENGTH,
+  // Review L-5: callers pass the deployed base path (location.pathname);
+  // the historical '/studio/' default keeps existing callers/tests intact.
+  basePath = '/studio/'
 ): RecipeEncodeResult {
   const payload: VersionedPresetEnvelope_v1 = {
     schema: PRESET_SCHEMA_ID,
@@ -216,7 +262,9 @@ export function encodeRecipeUrl(
     presets: [stripBuiltIn(sanitizeAndNormalizePreset(preset))],
   };
   const compressed = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
-  const url = `${String(origin).replace(/\/+$/, '')}/studio/#recipe=${compressed}`;
+  const strippedBase = String(basePath || '/').replace(/^\/+|\/+$/g, '');
+  const normalizedBase = strippedBase ? `/${strippedBase}/` : '/';
+  const url = `${String(origin).replace(/\/+$/, '')}${normalizedBase}#recipe=${compressed}`;
   return {
     ok: url.length <= maxLength,
     url,
@@ -233,6 +281,10 @@ export function decodeRecipeFromHash(hash: string): StudioPreset | null {
       ? hash.slice(1)
       : hash;
   if (!token) return null;
+  // Bound compressed size before decompression (review H-2): the encoded
+  // token length is a cheap ceiling on payload size; the post-decompress
+  // check below remains the authoritative guard.
+  if (token.length > MAX_DECOMPRESSED_BYTES) return null;
 
   let decompressed: string | null;
   try {

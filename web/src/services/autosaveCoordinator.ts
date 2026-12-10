@@ -7,6 +7,13 @@
  * ~1000ms, flush on pagehide/visibilitychange, and serialize through a
  * monotonic writeSeq queue so stale async writes cannot overwrite newer
  * revisions or clear newer dirty-media state.
+ *
+ * Review M-3: pagehide flushes are best-effort — the browser may kill async
+ * IndexedDB writes during unload, so there is no durability guarantee for
+ * edits made in the final debounce window. To shrink that window, a
+ * crash-recovery snapshot (with dirty blobs) fires immediately whenever
+ * dirty media is present at a signature change, not only at debounce time,
+ * and pagehide always attempts an immediate snapshot.
  */
 
 import { useStudioStore } from '../store/useStudioStore';
@@ -129,15 +136,24 @@ export async function performAutosaveNow(): Promise<void> {
   const projectNameAtCapture = store.currentProjectName || 'Untitled Project';
 
   const run = async (): Promise<void> => {
+    // Revalidate at execution time (review H-1): a queued write superseded
+    // by a newer perform or invalidated by a project switch/delete must
+    // never execute — guarding only the post-write sync allowed stale
+    // writes to resurrect deleted projects and duplicate-create.
+    if (seq !== writeSeq) return;
+    const liveIdAtRun = useStudioStore.getState().currentProjectId;
+    if (projectIdAtCapture !== null && liveIdAtRun !== projectIdAtCapture) return;
+    const effectiveId = projectIdAtCapture ?? liveIdAtRun;
     const res =
-      projectIdAtCapture === null
+      effectiveId === null
         ? await createProject(projectNameAtCapture, snapshot, dirtyMedia)
-        : await saveProject(projectIdAtCapture, projectNameAtCapture, snapshot, dirtyMedia);
+        : await saveProject(effectiveId, projectNameAtCapture, snapshot, dirtyMedia);
 
     if (res.ok && res.record) {
       clearDirtyMediaIds(dirtyMedia.keys());
       errorNotified = false;
-      if (seq === writeSeq) {
+      const liveNow = useStudioStore.getState().currentProjectId;
+      if (seq === writeSeq && (liveNow === null || liveNow === res.record.id)) {
         store.markProjectSynced(res.record.id, res.record.revision, res.record.updatedAt);
         try {
           await saveSession({
@@ -207,11 +223,31 @@ export function startAutosaveCoordinator(): () => void {
     const nextSignature = extractAutosaveSignature(nextState);
     if (nextSignature !== lastSignature) {
       lastSignature = nextSignature;
+      // Review M-3: persist a crash-recovery snapshot immediately when new
+      // dirty media exists, instead of leaving blobs memory-only until the
+      // debounce fires (pagehide cannot rescue them afterwards).
+      try {
+        const dirty = nextState.getDirtyMediaMap();
+        if (dirty.size > 0) {
+          void saveSession(nextState.getCurrentWorkspaceState(), dirty).catch(() => undefined);
+        }
+      } catch {
+        // Recovery snapshot is best-effort; debounced autosave still runs.
+      }
       scheduleProjectSave();
     }
   });
 
   const handlePageHide = (): void => {
+    // Review M-3: always attempt an immediate crash-recovery snapshot on
+    // hide/unload (best-effort — async IDB may be killed), plus flush any
+    // pending debounced project save.
+    try {
+      const s = useStudioStore.getState();
+      void saveSession(s.getCurrentWorkspaceState(), s.getDirtyMediaMap()).catch(() => undefined);
+    } catch {
+      // Best-effort only; nothing synchronous can persist blobs.
+    }
     if (debounceTimer !== null) {
       void flushPendingAutosave();
     }

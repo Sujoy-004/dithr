@@ -908,8 +908,15 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   markProjectSynced: (projectId, revision, updatedAt) => {
     const s = get();
     const exists = s.projects.some((p) => p.id === projectId);
+    const liveMediaIds = s.layers.flatMap((l) => (l.mediaId ? [l.mediaId] : []));
     const projects = exists
-      ? s.projects.map((p) => (p.id === projectId ? { ...p, revision, updatedAt } : p))
+      ? s.projects.map((p) =>
+          p.id === projectId
+            ? p.id === s.currentProjectId
+              ? { ...p, revision, updatedAt, name: s.currentProjectName, layerCount: s.layers.length, mediaIds: liveMediaIds }
+              : { ...p, revision, updatedAt }
+            : p
+        )
       : [
           {
             id: projectId,
@@ -928,7 +935,11 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     set({ projects, currentProjectId: projectId, currentProjectRevision: revision, projectSaveStatus: 'saved' });
   },
   refreshProjects: async () => {
-    set({ projects: await listProjects() });
+    try {
+      set({ projects: await listProjects() });
+    } catch {
+      set({ projectSaveStatus: 'error' });
+    }
   },
   createNewProject: async (name, options) => {
     const resolvedName = name?.trim() ? name.trim() : 'Untitled Project';

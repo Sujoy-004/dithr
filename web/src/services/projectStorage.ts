@@ -136,6 +136,53 @@ export async function getProject(id: string): Promise<LocalProjectRecord | null>
  * readwrite transaction; skips redundant media_blobs.put when the blob
  * already claims this projectId; commits eagerly via tx.commit?.().
  */
+/** Write a project record plus its media blobs inside an existing tx. */
+async function writeProjectRecord(
+  tx: any,
+  record: LocalProjectRecord,
+  mediaMap: Map<string, Blob>
+): Promise<void> {
+  const projectsStore = tx.objectStore(PROJECTS_STORE);
+  const mediaStore = tx.objectStore(STORE_NAME);
+  const now = Date.now();
+  await projectsStore.put(record);
+
+  // Write provided blobs, merging projectIds.
+  for (const [mediaId, blob] of mediaMap.entries()) {
+    if (!mediaId || !blob) continue;
+    const existing = (await mediaStore.get(mediaId)) as CachedMediaBlob | undefined;
+    const projectIds = Array.from(new Set([...(existing?.projectIds ?? []), record.id]));
+    const mediaRecord: CachedMediaBlob = {
+      id: mediaId,
+      blob,
+      name: (existing?.name && existing.name !== mediaId ? existing.name : (blob as any).name || mediaId),
+      type: blob.type || existing?.type || 'application/octet-stream',
+      updatedAt: now,
+      projectIds,
+    };
+    await mediaStore.put(mediaRecord);
+  }
+
+  // Referenced ids not in mediaMap: only put when not already claiming this project.
+  for (const mediaId of record.mediaIds) {
+    if (mediaMap.has(mediaId)) continue;
+    const existing = (await mediaStore.get(mediaId)) as CachedMediaBlob | undefined;
+    if (existing && !existing.projectIds?.includes(record.id)) {
+      await mediaStore.put({
+        ...existing,
+        projectIds: Array.from(new Set([...(existing.projectIds ?? []), record.id])),
+      });
+    }
+  }
+}
+
+function toSaveFailure(err: any): ProjectSaveResult {
+  if (isQuotaError(err)) {
+    return { ok: false, quotaExceeded: true, error: err?.message || 'QuotaExceededError' };
+  }
+  return { ok: false, quotaExceeded: false, error: err?.message || 'Failed to save project' };
+}
+
 async function putProjectWithMedia(
   record: LocalProjectRecord,
   mediaMap: Map<string, Blob>
@@ -144,47 +191,12 @@ async function putProjectWithMedia(
   if (!db) return { ok: false, quotaExceeded: false, error: 'IndexedDB is unavailable' };
   try {
     const tx = db.transaction([PROJECTS_STORE, STORE_NAME], 'readwrite');
-    const projectsStore = tx.objectStore(PROJECTS_STORE);
-    const mediaStore = tx.objectStore(STORE_NAME);
-    const now = Date.now();
-    await projectsStore.put(record);
-
-    // Write provided blobs, merging projectIds.
-    for (const [mediaId, blob] of mediaMap.entries()) {
-      if (!mediaId || !blob) continue;
-      const existing = (await mediaStore.get(mediaId)) as CachedMediaBlob | undefined;
-      const projectIds = Array.from(new Set([...(existing?.projectIds ?? []), record.id]));
-      const mediaRecord: CachedMediaBlob = {
-        id: mediaId,
-        blob,
-        name: (existing?.name && existing.name !== mediaId ? existing.name : (blob as any).name || mediaId),
-        type: blob.type || existing?.type || 'application/octet-stream',
-        updatedAt: now,
-        projectIds,
-      };
-      await mediaStore.put(mediaRecord);
-    }
-
-    // Referenced ids not in mediaMap: only put when not already claiming this project.
-    for (const mediaId of record.mediaIds) {
-      if (mediaMap.has(mediaId)) continue;
-      const existing = (await mediaStore.get(mediaId)) as CachedMediaBlob | undefined;
-      if (existing && !existing.projectIds?.includes(record.id)) {
-        await mediaStore.put({
-          ...existing,
-          projectIds: Array.from(new Set([...(existing.projectIds ?? []), record.id])),
-        });
-      }
-    }
-
+    await writeProjectRecord(tx, record, mediaMap);
     (tx as unknown as { commit?: () => void }).commit?.();
     await tx.done;
     return { ok: true, quotaExceeded: false, record };
   } catch (err: any) {
-    if (isQuotaError(err)) {
-      return { ok: false, quotaExceeded: true, error: err?.message || 'QuotaExceededError' };
-    }
-    return { ok: false, quotaExceeded: false, error: err?.message || 'Failed to save project' };
+    return toSaveFailure(err);
   }
 }
 
@@ -229,14 +241,29 @@ export async function saveProject(
   mediaMap?: MediaMapInput | null
 ): Promise<ProjectSaveResult> {
   const resolvedName = name?.trim() ? name.trim() : 'Untitled Project';
-  const existing = await getProject(id);
-  const record = buildRecord(
-    id,
-    resolvedName,
-    { createdAt: existing?.createdAt, revision: (existing?.revision ?? 0) + 1 },
-    state
-  );
-  return putProjectWithMedia(record, normalizeMediaMap(mediaMap));
+  const db = await getDb();
+  if (!db) return { ok: false, quotaExceeded: false, error: 'IndexedDB is unavailable' };
+  try {
+    // Review M-1: read the existing revision inside the same readwrite tx
+    // that writes, so concurrent saves/renames cannot compute identically
+    // stale revision+1 values outside the transaction.
+    const tx = db.transaction([PROJECTS_STORE, STORE_NAME], 'readwrite');
+    const existing = (await tx.objectStore(PROJECTS_STORE).get(id)) as
+      | LocalProjectRecord
+      | undefined;
+    const record = buildRecord(
+      id,
+      resolvedName,
+      { createdAt: existing?.createdAt, revision: (existing?.revision ?? 0) + 1 },
+      state
+    );
+    await writeProjectRecord(tx, record, normalizeMediaMap(mediaMap));
+    (tx as unknown as { commit?: () => void }).commit?.();
+    await tx.done;
+    return { ok: true, quotaExceeded: false, record };
+  } catch (err: any) {
+    return toSaveFailure(err);
+  }
 }
 
 export async function renameProject(
@@ -245,32 +272,38 @@ export async function renameProject(
 ): Promise<LocalProjectRecord | null> {
   const trimmed = nextName?.trim();
   if (!trimmed) return null;
-  const existing = await getProject(id);
-  if (!existing) return null;
   const db = await getDb();
   if (!db) return null;
-  const now = Date.now();
-  const state = cloneState(existing.state);
-  state.name = trimmed;
-  state.projectId = id;
-  state.projectRevision = (existing.revision ?? 0) + 1;
-  const updated: LocalProjectRecord = {
-    ...existing,
-    name: trimmed,
-    updatedAt: now,
-    revision: (existing.revision ?? 0) + 1,
-    state,
-  };
   try {
+    // Review M-1: derive revision from the record read inside this tx.
     const tx = db.transaction(PROJECTS_STORE, 'readwrite');
-    await tx.objectStore(PROJECTS_STORE).put(updated);
+    const projectsStore = tx.objectStore(PROJECTS_STORE);
+    const existing = (await projectsStore.get(id)) as LocalProjectRecord | undefined;
+    if (!existing) {
+      (tx as unknown as { commit?: () => void }).commit?.();
+      await tx.done;
+      return null;
+    }
+    const now = Date.now();
+    const state = cloneState(existing.state);
+    state.name = trimmed;
+    state.projectId = id;
+    state.projectRevision = (existing.revision ?? 0) + 1;
+    const updated: LocalProjectRecord = {
+      ...existing,
+      name: trimmed,
+      updatedAt: now,
+      revision: (existing.revision ?? 0) + 1,
+      state,
+    };
+    await projectsStore.put(updated);
     (tx as unknown as { commit?: () => void }).commit?.();
     await tx.done;
+    return updated;
   } catch (err) {
     if (isQuotaError(err)) throw err;
     return null;
   }
-  return updated;
 }
 
 export async function duplicateProject(
@@ -317,19 +350,24 @@ export async function deleteProject(id: string): Promise<void> {
     ]);
     const allMedia = (await mediaStore.getAll()) as CachedMediaBlob[];
     for (const record of allMedia ?? []) {
-      const belonged =
-        ownedIds.has(record.id) ||
-        !record.projectIds ||
-        record.projectIds.length === 0 ||
-        record.projectIds.includes(id);
-      if (belonged && !protectedIds.has(record.id)) {
-        // Double-check: a blob claiming only remaining projects stays protected
-        // because those ids were added above; never delete protected ids.
-        const stillClaimedByOther = (record.projectIds ?? []).some(
-          (pid) => pid !== id && (remaining ?? []).some((p) => p.id === pid)
-        );
-        if (!stillClaimedByOther) await mediaStore.delete(record.id);
+      // Only sweep blobs this project actually owned (review L-3): never
+      // sweep unrelated ownerless blobs, and strip the deleted id from
+      // blobs kept alive by remaining projects.
+      const belonged = ownedIds.has(record.id) || (record.projectIds ?? []).includes(id);
+      if (!belonged) continue;
+      const stillClaimedByOther = (record.projectIds ?? []).some(
+        (pid) => pid !== id && (remaining ?? []).some((p) => p.id === pid)
+      );
+      if (protectedIds.has(record.id) || stillClaimedByOther) {
+        if ((record.projectIds ?? []).includes(id)) {
+          await mediaStore.put({
+            ...record,
+            projectIds: (record.projectIds ?? []).filter((pid) => pid !== id),
+          });
+        }
+        continue;
       }
+      await mediaStore.delete(record.id);
     }
     (tx as unknown as { commit?: () => void }).commit?.();
     await tx.done;

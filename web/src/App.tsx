@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStudioStore } from './store/useStudioStore';
 import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
 import {
@@ -26,11 +26,15 @@ import ProjectLibraryModal from './components/modals/ProjectLibraryModal';
  */
 function applyHashRecipe(hash: string): void {
   if (!hash.startsWith('#recipe=')) return;
-  const recipe = decodeRecipeFromHash(hash);
   const store = useStudioStore.getState();
-  if (recipe) {
-    store.applyRecipePreset(recipe);
-  } else {
+  let recipe: ReturnType<typeof decodeRecipeFromHash> = null;
+  try {
+    recipe = decodeRecipeFromHash(hash);
+    if (recipe) store.applyRecipePreset(recipe);
+  } catch {
+    recipe = null;
+  }
+  if (!recipe) {
     store.setErrorBanner({
       title: 'Recipe link could not be loaded',
       detail: 'The shared #recipe= URL is incomplete or corrupted.',
@@ -56,6 +60,7 @@ export default function App() {
   const setRightCollapsed = useStudioStore((s) => s.setRightCollapsed);
 
   const [recoveryOpen, setRecoveryOpen] = useState<boolean>(false);
+  const pendingHashRecipeRef = useRef(false);
   const [recoveryMeta, setRecoveryMeta] = useState<{ projectName: string | null; hasSavedProject: boolean }>({
     projectName: null,
     hasSavedProject: false,
@@ -86,14 +91,17 @@ export default function App() {
             if (decision === 'prompt') {
               setRecoveryMeta({ projectName: savedProject?.name ?? null, hasSavedProject: Boolean(savedProject) });
               setRecoveryOpen(true);
+              // Defer any #recipe= until the user resolves Restore/Discard (review M-4).
+              pendingHashRecipeRef.current = window.location.hash.startsWith('#recipe=');
             } else if (decision === 'discard_stale') {
               await clearSession();
             }
           }
         }
       }
-      // #recipe= applies last, on top of hydrated media (Pitfall 4, D-13).
-      if (!cancelled) applyHashRecipe(window.location.hash);
+      // #recipe= applies last, on top of hydrated media (Pitfall 4, D-13),
+      // unless a recovery prompt is pending (deferred to modal resolution).
+      if (!cancelled && !pendingHashRecipeRef.current) applyHashRecipe(window.location.hash);
     })();
     return () => {
       cancelled = true;
@@ -186,11 +194,19 @@ export default function App() {
     }
 
     setRecoveryOpen(false);
+    if (pendingHashRecipeRef.current) {
+      pendingHashRecipeRef.current = false;
+      applyHashRecipe(window.location.hash);
+    }
   };
 
   const handleDiscardSession = async () => {
     await clearSession();
     setRecoveryOpen(false);
+    if (pendingHashRecipeRef.current) {
+      pendingHashRecipeRef.current = false;
+      applyHashRecipe(window.location.hash);
+    }
   };
 
   const targetFps = activeTier === 'high' ? '60fps' : '30fps';

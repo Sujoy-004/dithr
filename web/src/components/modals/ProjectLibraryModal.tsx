@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Copy, FolderOpen, Pencil, Trash2, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import type { ProjectListItem } from '../../services/projectStorage';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 const EMPTY_BODY =
   'Your workspace edits autosave automatically once a project is created. Select "Create Project" above to name and store your current stack, layers, and media locally.';
@@ -28,6 +29,8 @@ export default function ProjectLibraryModal() {
   const [renameValue, setRenameValue] = useState('');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  // Review L-4: initial focus, Tab trap, and focus restoration for aria-modal.
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
 
   const close = () => setProjectLibraryOpen(false);
 
@@ -84,6 +87,8 @@ export default function ProjectLibraryModal() {
     >
       <div className="absolute inset-0 bg-black/60" aria-hidden onMouseDown={close} />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="project-library-title"

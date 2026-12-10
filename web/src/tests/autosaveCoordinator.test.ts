@@ -210,9 +210,10 @@ describe('04-02 Task 1 autosaveCoordinator', () => {
 
     expect(mockDb._projects.size).toBe(1);
     const record = mockDb._projects.get(id);
-    // seq1 -> revision 2 (stale: must not mark synced), seq2 -> revision 3.
-    expect(record.revision).toBe(3);
-    expect(useStudioStore.getState().currentProjectRevision).toBe(3);
+    // Review H-1: seq1 is superseded before it runs and aborts at execution
+    // time (no write at all); seq2 writes revision 2 and marks synced.
+    expect(record.revision).toBe(2);
+    expect(useStudioStore.getState().currentProjectRevision).toBe(2);
     expect(useStudioStore.getState().currentProjectId).toBe(id);
     expect(isMediaDirty('m1')).toBe(false);
   });

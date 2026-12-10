@@ -7,6 +7,7 @@
 
 import { useState } from 'react';
 import { RotateCcw, Trash2, History } from 'lucide-react';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 export interface RecoveryPromptModalProps {
   isOpen: boolean;
@@ -25,6 +26,8 @@ export default function RecoveryPromptModal({
 }: RecoveryPromptModalProps) {
   const [isRestoring, setIsRestoring] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+  // Review L-4: initial focus, Tab trap, and focus restoration for aria-modal.
+  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
 
   if (!isOpen) return null;
 
@@ -53,7 +56,11 @@ export default function RecoveryPromptModal({
       aria-modal="true"
       aria-labelledby="recovery-modal-title"
     >
-      <div className="studio-glass w-full max-w-md border border-hairline shadow-2xl p-6 font-mono text-default selection:bg-active selection:text-max">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="studio-glass w-full max-w-md border border-hairline shadow-2xl p-6 font-mono text-default selection:bg-active selection:text-max"
+      >
         <div className="flex items-center gap-2 mb-4 pb-3 border-b border-hairline">
           <div className="p-1.5 bg-raised border border-hairline text-highlight">
             <History className="w-4 h-4" />

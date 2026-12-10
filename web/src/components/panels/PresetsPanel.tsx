@@ -47,17 +47,20 @@ export default function PresetsPanel() {
     flash('Exported presets JSON');
   };
 
-  const handleCopyRecipe = (preset: StudioPreset) => {
-    const result = encodeRecipeUrl(preset, window.location.origin);
+  const handleCopyRecipe = async (preset: StudioPreset) => {
+    // Review L-5: share links use the deployed base path; a root pathname
+    // (dev/preview) falls back to the canonical '/studio/' mount.
+    const basePath = window.location.pathname === '/' ? '/studio/' : window.location.pathname;
+    const result = encodeRecipeUrl(preset, window.location.origin, undefined, basePath);
     if (result.ok) {
       setRecipeWarning(false);
       setRecipePreset(null);
       try {
-        void navigator.clipboard?.writeText(result.url).catch(() => undefined);
+        await navigator.clipboard?.writeText(result.url);
+        flash('Copied recipe link');
       } catch {
-        // Clipboard unavailable in this context; the link can still be exported as JSON.
+        flash('Clipboard unavailable — use Export Preset JSON instead');
       }
-      flash('Copied recipe link');
     } else {
       setRecipePreset(preset);
       setRecipeWarning(true);
