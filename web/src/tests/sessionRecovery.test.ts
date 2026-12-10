@@ -269,8 +269,8 @@ describe('RecoveryPromptModal Component (UI-SPEC, D-04)', () => {
     ).toBeDefined();
 
     // Verify primary and secondary buttons
-    const restoreBtn = screen.getByRole('button', { name: /Restore Session/i });
-    const discardBtn = screen.getByRole('button', { name: /Discard and Start New/i });
+    const restoreBtn = screen.getByRole('button', { name: /Restore Unsaved Edits/i });
+    const discardBtn = screen.getByRole('button', { name: /Discard Unsaved Edits/i });
 
     expect(restoreBtn).toBeDefined();
     expect(discardBtn).toBeDefined();
@@ -286,6 +286,23 @@ describe('RecoveryPromptModal Component (UI-SPEC, D-04)', () => {
       fireEvent.click(discardBtn);
     });
     expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
+
+  it('hasSavedProject variant names the saved project and clarifies discard safety', () => {
+    render(
+      React.createElement(RecoveryPromptModal, {
+        isOpen: true,
+        onRestore: vi.fn(),
+        onDiscard: vi.fn(),
+        projectName: 'Mine',
+        hasSavedProject: true,
+      })
+    );
+    expect(screen.getByText('Restore unsaved edits?')).toBeDefined();
+    expect(screen.getByText(/saved project "Mine" in the Project Library/i)).toBeDefined();
+    expect(screen.getByText(/Any previously saved project in your local Project Library remains intact/i)).toBeDefined();
+    expect(screen.getByRole('button', { name: /Restore Unsaved Edits/i })).toBeDefined();
+    expect(screen.getByRole('button', { name: /Discard Unsaved Edits/i })).toBeDefined();
   });
 });
 describe('Session Recovery v2 dual-store hardening (04-01 Task 2, D-02/D-03)', () => {

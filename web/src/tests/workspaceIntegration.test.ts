@@ -358,7 +358,7 @@ describe('Phase 3 End-to-End Workspace Integration (WORK-01..07, D-01..22)', () 
     expect(useStudioStore.getState().layers).toHaveLength(0);
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Restore Session/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Restore Unsaved Edits/i }));
     });
     expect(restored).toBe(true);
     expect(useStudioStore.getState().layers).toHaveLength(1);
@@ -367,7 +367,7 @@ describe('Phase 3 End-to-End Workspace Integration (WORK-01..07, D-01..22)', () 
 
     // Discard flow clears storage
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Discard and Start New/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Discard Unsaved Edits/i }));
     });
     expect(hasRecoverableSession()).toBe(false);
   });

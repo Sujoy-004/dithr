@@ -10,6 +10,7 @@ import { openDB, type IDBPDatabase } from 'idb';
 import type {
   CachedMediaBlob,
   DithrDbSchema,
+  LocalProjectRecord,
   RecoveredSession,
   WorkspaceProjectState_v1,
 } from '../types/workspace';
@@ -294,6 +295,33 @@ export async function loadSession(): Promise<RecoveredSession | null> {
   }
 
   return { state, mediaMap, missingMediaIds };
+}
+
+export type RecoveryReconciliation = 'prompt' | 'discard_stale' | 'none';
+
+/**
+ * Startup precedence between a sessionStorage crash snapshot and the saved
+ * IndexedDB project (04-02, PERSIST-02, D-07): a permanent project that is
+ * at least as new as the snapshot (same project) is never overwritten —
+ * the stale snapshot is discarded silently. Anything else prompts the user.
+ */
+export function reconcileRecoveryWithProject(
+  recovered: WorkspaceProjectState_v1 | null,
+  savedProject: LocalProjectRecord | null
+): RecoveryReconciliation {
+  if (!recovered) return 'none';
+  if (savedProject && recovered.projectId === savedProject.id) {
+    if (
+      savedProject.revision >= (recovered.projectRevision ?? 0) &&
+      savedProject.updatedAt >= recovered.timestamp
+    ) {
+      return 'discard_stale';
+    }
+    return 'prompt';
+  }
+  // No saved project, a different saved project, or an unlinked snapshot:
+  // never silently drop unsynced crash work — let the user choose.
+  return 'prompt';
 }
 
 /**

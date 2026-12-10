@@ -5,8 +5,10 @@ import {
   clearSession,
   hasRecoverableSession,
   loadSession,
-  saveSession,
+  reconcileRecoveryWithProject,
 } from './services/sessionRecovery';
+import { getProject, setLastActiveProjectId } from './services/projectStorage';
+import { scheduleProjectSave, startAutosaveCoordinator } from './services/autosaveCoordinator';
 import Header from './components/layout/Header';
 import LeftRail from './components/layout/LeftRail';
 import CenterStage from './components/layout/CenterStage';
@@ -32,7 +34,11 @@ export default function App() {
   const setLeftCollapsed = useStudioStore((s) => s.setLeftCollapsed);
   const setRightCollapsed = useStudioStore((s) => s.setRightCollapsed);
 
-  const [recoveryOpen, setRecoveryOpen] = useState<boolean>(() => hasRecoverableSession());
+  const [recoveryOpen, setRecoveryOpen] = useState<boolean>(false);
+  const [recoveryMeta, setRecoveryMeta] = useState<{ projectName: string | null; hasSavedProject: boolean }>({
+    projectName: null,
+    hasSavedProject: false,
+  });
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -41,9 +47,31 @@ export default function App() {
     document.documentElement.dataset.theme = studioTheme;
   }, [studioTheme]);
 
-  // Load the local project library list on mount (non-blocking, 04-01).
+  // Load the local project library list and reconcile crash recovery with
+  // the saved project on mount (non-blocking, 04-01/04-02 D-07). The prompt
+  // opens only via reconcileRecoveryWithProject — never synchronously.
   useEffect(() => {
     void useStudioStore.getState().refreshProjects();
+    let cancelled = false;
+    void (async () => {
+      if (!hasRecoverableSession()) return;
+      const recovered = await loadSession();
+      if (!recovered || cancelled) return;
+      const savedProject = recovered.state.projectId
+        ? await getProject(recovered.state.projectId)
+        : null;
+      if (cancelled) return;
+      const decision = reconcileRecoveryWithProject(recovered.state, savedProject);
+      if (decision === 'prompt') {
+        setRecoveryMeta({ projectName: savedProject?.name ?? null, hasSavedProject: Boolean(savedProject) });
+        setRecoveryOpen(true);
+      } else if (decision === 'discard_stale') {
+        await clearSession();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -59,40 +87,8 @@ export default function App() {
     return () => window.removeEventListener('resize', handleResize);
   }, [setLeftCollapsed, setRightCollapsed]);
 
-  // Persist active workspace snapshots and layer media blobs for crash recovery (D-03)
-  useEffect(() => {
-    let saveTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastStorageErrorNotified = false;
-    const unsubscribe = useStudioStore.subscribe((state) => {
-      if (state.layers.length === 0 && state.activeStack.length === 0 && state.tracks.length === 0) {
-        return;
-      }
-      if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        const store = useStudioStore.getState();
-        const snapshot = store.getCurrentWorkspaceState();
-        const mediaMap = store.getActiveMediaMap();
-        void saveSession(snapshot, mediaMap).then((res) => {
-          if (!res.ok && !lastStorageErrorNotified) {
-            lastStorageErrorNotified = true;
-            store.setErrorBanner({
-              title: res.quotaExceeded ? 'Browser storage quota exceeded' : 'Session autosave failed',
-              detail: res.quotaExceeded
-                ? 'Could not cache all layer media in IndexedDB because browser storage is full.'
-                : res.error || 'Unable to persist recovery snapshot to browser storage.',
-              recovery: 'Export your work or remove unused layers to free storage space.',
-            });
-          } else if (res.ok) {
-            lastStorageErrorNotified = false;
-          }
-        });
-      }, 1000);
-    });
-    return () => {
-      unsubscribe();
-      if (saveTimer) clearTimeout(saveTimer);
-    };
-  }, []);
+  // Durable debounced project autosave + crash snapshot (04-02, PERSIST-02).
+  useEffect(() => startAutosaveCoordinator(), []);
 
   const handleRestoreSession = async () => {
     const store = useStudioStore.getState();
@@ -107,7 +103,28 @@ export default function App() {
       return;
     }
 
-    store.restoreWorkspaceState(recovered.state);
+    const savedProject = recovered.state.projectId
+      ? await getProject(recovered.state.projectId)
+      : null;
+
+    if (savedProject) {
+      store.restoreWorkspaceState(recovered.state, {
+        currentProjectId: savedProject.id,
+        currentProjectName: savedProject.name,
+        currentProjectRevision: savedProject.revision,
+        projectSaveStatus: 'saved',
+      });
+      setLastActiveProjectId(savedProject.id);
+    } else {
+      store.restoreWorkspaceState(recovered.state, {
+        currentProjectId: null,
+        currentProjectName: 'Untitled Project',
+        currentProjectRevision: 0,
+        projectSaveStatus: 'idle',
+      });
+      setLastActiveProjectId(null);
+    }
+
     const { missingMediaIds } = await store.restoreSessionMedia(
       recovered.state.layers,
       recovered.mediaMap
@@ -120,10 +137,20 @@ export default function App() {
 
     if (allMissing.size > 0) {
       store.setErrorBanner({
-        title: 'Some layer media could not be restored',
-        detail: `${allMissing.size} media asset(s) were missing, expired, or unavailable in browser storage.`,
+        title: 'Project media could not be restored',
+        detail: `${allMissing.size} media asset(s) were missing, expired, or unavailable in browser storage. Your effect stack and keyframes remain intact.`,
         recovery: 'Select the affected layer(s) and re-upload their media files.',
       });
+    }
+
+    // Restored unsaved edits that differ from the saved project stay dirty
+    // and autosave on the normal debounce (never silently overwriting here).
+    if (
+      savedProject &&
+      (recovered.state.timestamp > savedProject.updatedAt ||
+        JSON.stringify(recovered.state.layers) !== JSON.stringify(savedProject.state.layers))
+    ) {
+      scheduleProjectSave();
     }
 
     setRecoveryOpen(false);
@@ -167,6 +194,8 @@ export default function App() {
 
       <RecoveryPromptModal
         isOpen={recoveryOpen}
+        projectName={recoveryMeta.projectName}
+        hasSavedProject={recoveryMeta.hasSavedProject}
         onRestore={handleRestoreSession}
         onDiscard={handleDiscardSession}
       />

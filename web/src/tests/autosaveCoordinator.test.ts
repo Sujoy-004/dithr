@@ -12,6 +12,7 @@ import {
   resetDbForTesting,
   SESSION_STORAGE_KEY,
   hasRecoverableSession,
+  reconcileRecoveryWithProject,
 } from '../services/sessionRecovery';
 import { createProject, ACTIVE_PROJECT_STORAGE_KEY } from '../services/projectStorage';
 import {
@@ -288,5 +289,52 @@ describe('04-02 Task 1 autosaveCoordinator', () => {
     const after = mockDb._projects.get(id);
     expect(after.revision).toBe(before.revision);
     expect(after.updatedAt).toBe(before.updatedAt);
+  });
+
+  it('reconcileRecoveryWithProject: discard_stale only when saved project is at least as new (same id)', () => {
+    const saved: any = { id: 'p1', revision: 2, updatedAt: 2000, state: {} };
+    expect(reconcileRecoveryWithProject(null, saved)).toBe('none');
+    expect(reconcileRecoveryWithProject({ projectId: 'p1', projectRevision: 1, timestamp: 1000 } as any, saved)).toBe('discard_stale');
+    expect(reconcileRecoveryWithProject({ projectId: 'p1', projectRevision: 2, timestamp: 2000 } as any, saved)).toBe('discard_stale');
+    expect(reconcileRecoveryWithProject({ projectId: 'p1', projectRevision: 5, timestamp: 1000 } as any, saved)).toBe('prompt');
+    expect(reconcileRecoveryWithProject({ projectId: 'p1', projectRevision: 1, timestamp: 3000 } as any, saved)).toBe('prompt');
+    expect(reconcileRecoveryWithProject({ projectId: 'other', projectRevision: 1, timestamp: 1000 } as any, saved)).toBe('prompt');
+    expect(reconcileRecoveryWithProject({ projectId: null, timestamp: 1000 } as any, saved)).toBe('prompt');
+    expect(reconcileRecoveryWithProject({ projectId: 'p1', timestamp: 1000 } as any, null)).toBe('prompt');
+  });
+
+  it('quota failure surfaces error banner while preserving stack and timeline', async () => {
+    const blob = new Blob(['img'], { type: 'image/png' });
+    registerMediaBlob('m1', blob, undefined, { dirty: true });
+    const sentinelStack = [{ instanceId: 'keep-me' }] as any;
+    useStudioStore.setState({ activeStack: sentinelStack } as any);
+    const durationBefore = useStudioStore.getState().timeline.durationMs;
+
+    const err: any = new Error('QuotaExceededError'); err.name = 'QuotaExceededError';
+    mockDb._mediaStore.put.mockRejectedValueOnce(err);
+    mockDb._mediaStore.put.mockRejectedValueOnce(err);
+
+    await performAutosaveNow();
+
+    const s = useStudioStore.getState();
+    expect(s.projectSaveStatus).toBe('error');
+    expect(s.errorBanner?.title).toBe('Browser storage quota exceeded');
+    expect(s.activeStack).toEqual(sentinelStack);
+    expect(s.timeline.durationMs).toBe(durationBefore);
+  });
+
+  it('visibilitychange to hidden flushes the pending debounced save', async () => {
+    stopCoordinator = startAutosaveCoordinator();
+    useStudioStore.setState({ zoom: 1.75 });
+    const orig = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(50);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      expect(mockDb._projects.size).toBe(1);
+    } finally {
+      Object.defineProperty(document, 'visibilityState', orig ?? { value: 'visible', configurable: true });
+    }
   });
 });
