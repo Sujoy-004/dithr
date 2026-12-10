@@ -127,7 +127,7 @@ python bench_export.py
 
 ## CI Integration
 
-No CI/CD pipeline is currently configured in the repository (`.github/workflows/` is not present). Tests should be executed locally prior to submitting pull requests or deploying changes:
+CI is configured in `.github/workflows/ci.yml` ("Dithr - CI & Production Release"): it runs the Python matrix (Ubuntu/Windows × Python 3.10/3.13) and the Web Studio validation on pull requests targeting `main` and on pushes to `main`, and deploys to Cloudflare Pages only on `main` pushes after validation passes. See [CI/CD & Production Deployment](CI_CD_DEPLOYMENT.md). Tests should also be executed locally prior to submitting pull requests or deploying changes:
 
 ```bash
 python -m pytest tests/ -q && npm --prefix web run build

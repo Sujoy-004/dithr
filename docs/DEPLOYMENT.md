@@ -30,6 +30,9 @@ npm run build
 This produces optimized production assets in `web/dist/`, including `index.html`, minified JS/CSS bundles, and `_redirects` for client-side routing.
 
 #### Deploy with Wrangler
+
+> **Automated production path:** production deployments normally happen through GitHub Actions (`.github/workflows/ci.yml`) — on a push to `main` (direct push or merged pull request), after all validation jobs pass. On pull-request runs the deployment job is intentionally skipped. See [CI/CD & Production Deployment](CI_CD_DEPLOYMENT.md). The command below is the manual equivalent of what the workflow runs.
+
 ```bash
 npx wrangler pages deploy web/dist --project-name=dithr --commit-dirty=true
 ```

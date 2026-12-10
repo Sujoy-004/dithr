@@ -92,6 +92,7 @@ Comprehensive architectural blueprints and operator guides are located in the `d
 - [Configuration Reference](docs/CONFIGURATION.md)
 - [API Reference](docs/API.md)
 - [Deployment Guide](docs/DEPLOYMENT.md)
+- [CI/CD & Production Deployment](docs/CI_CD_DEPLOYMENT.md) — how pull requests are validated and how `main` pushes release to production (why the deploy job shows "Skipped" on PRs)
 
 ---
 
