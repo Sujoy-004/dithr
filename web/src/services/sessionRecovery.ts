@@ -9,18 +9,34 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type {
   CachedMediaBlob,
+  DithrDbSchema,
   RecoveredSession,
   WorkspaceProjectState_v1,
 } from '../types/workspace';
 
 export const SESSION_STORAGE_KEY = 'dithr_active_session_v1';
 export const DB_NAME = 'dithr_cache_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 export const STORE_NAME = 'media_blobs';
+export const PROJECTS_STORE = 'projects';
 export const MAX_BLOB_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 let cachedDb: IDBPDatabase<any> | null = null;
 let dbPromise: Promise<IDBPDatabase<any> | null> | null = null;
+
+/**
+ * Sequential v1 -> v2 upgrade (D-01): create `media_blobs` if missing, then
+ * `projects` with `by-updatedAt` index. Exported for unit testing the migration.
+ */
+export function upgradeDithrDb(db: any, oldVersion: number): void {
+  if (oldVersion < 1 || !db.objectStoreNames.contains(STORE_NAME)) {
+    db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+  }
+  if (oldVersion < 2 || !db.objectStoreNames.contains(PROJECTS_STORE)) {
+    const projectStore = db.createObjectStore(PROJECTS_STORE, { keyPath: 'id' });
+    projectStore.createIndex('by-updatedAt', 'updatedAt');
+  }
+}
 
 /**
  * Acquire or initialize the IndexedDB connection via idb.
@@ -33,11 +49,14 @@ export async function getDb(): Promise<IDBPDatabase<any> | null> {
     return null;
   }
   if (!dbPromise) {
-    dbPromise = openDB(DB_NAME, DB_VERSION, {
-      upgrade(db) {
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME, { keyPath: 'id' });
-        }
+    dbPromise = openDB<DithrDbSchema>(DB_NAME, DB_VERSION, {
+      upgrade(db, oldVersion) {
+        upgradeDithrDb(db, oldVersion);
+      },
+      blocking() {
+        try { cachedDb?.close(); } catch { /* ignore */ }
+        cachedDb = null;
+        dbPromise = null;
       },
     })
       .then((db) => {
@@ -91,7 +110,7 @@ export interface SaveSessionResult {
   error?: string;
 }
 
-function isQuotaError(err: unknown): boolean {
+export function isQuotaError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { name?: string; message?: string; code?: number };
   return (
@@ -100,6 +119,27 @@ function isQuotaError(err: unknown): boolean {
     e.code === 22 ||
     (typeof e.message === 'string' && e.message.toLowerCase().includes('quota'))
   );
+}
+
+/**
+ * Media ids referenced by the active sessionStorage recovery snapshot (if any).
+ * Safe on missing/corrupt snapshots: returns an empty set.
+ */
+export function readRecoveryMediaIds(): Set<string> {
+  const ids = new Set<string>();
+  if (typeof sessionStorage === 'undefined') return ids;
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return ids;
+    const parsed = JSON.parse(raw);
+    const layers = Array.isArray(parsed?.layers) ? parsed.layers : [];
+    for (const layer of layers) {
+      if (typeof layer?.mediaId === 'string' && layer.mediaId.length > 0) ids.add(layer.mediaId);
+    }
+  } catch {
+    return new Set<string>();
+  }
+  return ids;
 }
 
 /**

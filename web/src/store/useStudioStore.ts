@@ -65,6 +65,18 @@ import {
   pruneUnreferencedMedia,
   registerMediaBlob,
 } from './mediaRegistry';
+import {
+  createProject,
+  deleteProject,
+  duplicateProject,
+  getProject,
+  listProjects,
+  loadProjectMedia,
+  renameProject,
+  setLastActiveProjectId,
+  type ProjectListItem,
+} from '../services/projectStorage';
+import { clearSession, SESSION_STORAGE_KEY } from '../services/sessionRecovery';
 
 export {
   DEFAULT_TONE,
@@ -202,6 +214,32 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   toggleRightRail: () => void;
   setLeftCollapsed: (collapsed: boolean) => void;
   setRightCollapsed: (collapsed: boolean) => void;
+
+  // Project Library (04-01, PERSIST-01, D-01/D-02)
+  currentProjectId: string | null;
+  currentProjectName: string;
+  currentProjectRevision: number;
+  projects: ProjectListItem[];
+  projectSaveStatus: 'idle' | 'saving' | 'saved' | 'error';
+  isProjectLibraryOpen: boolean;
+  restoreWorkspaceState: (
+    snapshot: WorkspaceProjectState_v1,
+    projectMeta?: {
+      currentProjectId?: string | null;
+      currentProjectName?: string;
+      currentProjectRevision?: number;
+      projectSaveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+    }
+  ) => void;
+  setProjectLibraryOpen: (open: boolean) => void;
+  refreshProjects: () => Promise<void>;
+  createNewProject: (name?: string, options?: { blank?: boolean }) => Promise<void>;
+  openProject: (id: string) => Promise<void>;
+  renameProjectById: (id: string, name: string) => Promise<void>;
+  duplicateProjectById: (id: string) => Promise<void>;
+  deleteProjectById: (id: string) => Promise<void>;
+  setProjectSaveStatus: (status: 'idle' | 'saving' | 'saved' | 'error') => void;
+  markProjectSynced: (projectId: string, revision: number, updatedAt: number) => void;
 
   // Media ingestion (MEDIA-01, MEDIA-02, D-04)
   loadMediaFile: (file: File, expectedType?: 'image' | 'video') => Promise<void>;
@@ -766,7 +804,9 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     return {
       version: 1,
       timestamp: Date.now(),
-      name: 'Untitled Project',
+      name: s.currentProjectName,
+      projectId: s.currentProjectId,
+      projectRevision: s.currentProjectRevision,
       layers,
       activeLayerId: s.activeLayerId || layers[0]?.id || null,
       tone: s.tone,
@@ -791,7 +831,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     };
   },
 
-  restoreWorkspaceState: (snapshot: WorkspaceProjectState_v1) => {
+  restoreWorkspaceState: (snapshot: WorkspaceProjectState_v1, projectMeta) => {
     const hydratedLayers = snapshot.layers.map((layer) => {
       if (!layer.mediaId) return layer;
       const liveUrl = getMediaObjectUrl(layer.mediaId);
@@ -829,6 +869,9 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       (activeLayer?.mediaType ? activeLayer : null) ??
       hydratedLayers.find((l) => Boolean(l.mediaType));
 
+    if (!mediaLayer?.mediaType) {
+      activePipeline?.clearSource();
+    }
     const mediaPatch: Partial<MediaState> = mediaLayer?.mediaType
       ? {
           mediaType: mediaLayer.mediaType,
@@ -842,7 +885,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
                 }
               : get().dimensions,
         }
-      : {};
+      : { mediaType: null, mediaUrl: null, mediaName: null, dimensions: null };
 
     set({
       layers: hydratedLayers,
@@ -866,7 +909,143 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       studioTheme: snapshot.viewSettings.theme,
       theme: snapshot.viewSettings.themeMode,
       ...mediaPatch,
+      ...(projectMeta ?? {}),
     });
+  },
+
+  // Project Library state (04-01)
+  currentProjectId: null,
+  currentProjectName: 'Untitled Project',
+  currentProjectRevision: 0,
+  projects: [],
+  projectSaveStatus: 'idle',
+  isProjectLibraryOpen: false,
+  setProjectLibraryOpen: (open) => set({ isProjectLibraryOpen: open }),
+  setProjectSaveStatus: (projectSaveStatus) => set({ projectSaveStatus }),
+  markProjectSynced: (projectId, revision, updatedAt) => {
+    const s = get();
+    const projects = s.projects.map((p) => (p.id === projectId ? { ...p, revision, updatedAt } : p));
+    if (projectId === s.currentProjectId) {
+      set({ projects, currentProjectRevision: revision, projectSaveStatus: 'saved' });
+    } else {
+      set({ projects });
+    }
+  },
+  refreshProjects: async () => {
+    set({ projects: await listProjects() });
+  },
+  createNewProject: async (name, options) => {
+    const resolvedName = name?.trim() ? name.trim() : 'Untitled Project';
+    if (options?.blank !== true && get().currentProjectId === null) {
+      const snapshot = get().getCurrentWorkspaceState();
+      const mediaMap = get().getActiveMediaMap();
+      const result = await createProject(resolvedName, snapshot, mediaMap);
+      if (!result.ok || !result.record) {
+        set({ projectSaveStatus: 'error' });
+        return;
+      }
+      setLastActiveProjectId(result.record.id);
+      set({
+        currentProjectId: result.record.id,
+        currentProjectName: result.record.name,
+        currentProjectRevision: result.record.revision,
+        projectSaveStatus: 'saved',
+      });
+      await get().refreshProjects();
+      return;
+    }
+    detachMediaPlayback();
+    activePipeline?.clearSource();
+    clearMediaRegistry();
+    get().clearHistory();
+    const base = get().getCurrentWorkspaceState();
+    const blankState: WorkspaceProjectState_v1 = {
+      ...base,
+      name: resolvedName,
+      projectId: null,
+      projectRevision: 0,
+      layers: [],
+      activeLayerId: null,
+      timestamp: Date.now(),
+    };
+    const result = await createProject(resolvedName, blankState, new Map());
+    if (!result.ok || !result.record) {
+      set({ projectSaveStatus: 'error' });
+      return;
+    }
+    get().restoreWorkspaceState(result.record.state, {
+      currentProjectId: result.record.id,
+      currentProjectName: result.record.name,
+      currentProjectRevision: result.record.revision,
+      projectSaveStatus: 'saved',
+    });
+    setLastActiveProjectId(result.record.id);
+    await get().refreshProjects();
+  },
+  openProject: async (id) => {
+    const record = await getProject(id);
+    if (!record) return;
+    detachMediaPlayback();
+    activePipeline?.clearSource();
+    clearMediaRegistry();
+    get().clearHistory();
+    setLastActiveProjectId(record.id);
+    // Atomic: identity applied in the same set() as restoreWorkspaceState.
+    get().restoreWorkspaceState(record.state, {
+      currentProjectId: record.id,
+      currentProjectName: record.name,
+      currentProjectRevision: record.revision,
+      projectSaveStatus: 'saved',
+    });
+    const { mediaMap, missingMediaIds } = await loadProjectMedia(record);
+    const restored = await get().restoreSessionMedia(record.state.layers, mediaMap);
+    const missing = missingMediaIds.length > 0 ? missingMediaIds : restored.missingMediaIds;
+    if (missing.length > 0) {
+      get().setErrorBanner({
+        title: 'Project media could not be restored',
+        detail: 'Project media could not be restored',
+        recovery: 'Some media blobs are missing from local storage; layers and effects were kept.',
+      });
+    }
+    await get().refreshProjects();
+  },
+  renameProjectById: async (id, name) => {
+    const renamedRecord = await renameProject(id, name);
+    if (renamedRecord && id === get().currentProjectId) {
+      set({
+        currentProjectName: renamedRecord.name,
+        currentProjectRevision: renamedRecord.revision,
+        projectSaveStatus: 'saved',
+      });
+    }
+    await get().refreshProjects();
+  },
+  duplicateProjectById: async (id) => {
+    await duplicateProject(id);
+    await get().refreshProjects();
+  },
+  deleteProjectById: async (id) => {
+    const wasActive = id === get().currentProjectId;
+    await deleteProject(id);
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.projectId === id) await clearSession();
+        }
+      }
+    } catch { /* corrupt snapshot: nothing to clean */ }
+    if (wasActive) {
+      setLastActiveProjectId(null);
+      set({
+        currentProjectId: null,
+        currentProjectName: 'Untitled Project',
+        currentProjectRevision: 0,
+        projectSaveStatus: 'idle',
+      });
+    }
+    await get().refreshProjects();
   },
 
   mediaType: null,

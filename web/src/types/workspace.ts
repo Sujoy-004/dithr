@@ -3,6 +3,7 @@
  * Defines the canonical serializable state schema version 1.
  */
 
+import type { DBSchema } from 'idb';
 import type {
   ActiveEffectPass,
   AsciiSettings,
@@ -88,6 +89,8 @@ export interface WorkspaceProjectState_v1 {
   version: 1;
   timestamp: number;
   name?: string;
+  projectId?: string | null;
+  projectRevision?: number;
   layers: WorkspaceLayer[];
   activeLayerId: string | null;
   tone: ToneSettings;
@@ -105,6 +108,31 @@ export interface CachedMediaBlob {
   name: string;
   type: string;
   updatedAt: number; // ms timestamp for 24h janitor eviction
+  projectIds?: string[];
+}
+
+/** Permanent named project record stored in IndexedDB `projects` store (04-01, D-01/D-02). */
+export interface LocalProjectRecord {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  revision: number;
+  mediaIds: string[];
+  state: WorkspaceProjectState_v1;
+}
+
+/** Typed schema for `dithr_cache_db` v2 (media_blobs + projects). */
+export interface DithrDbSchema extends DBSchema {
+  media_blobs: {
+    key: string;
+    value: CachedMediaBlob;
+  };
+  projects: {
+    key: string;
+    value: LocalProjectRecord;
+    indexes: { 'by-updatedAt': number };
+  };
 }
 
 /** Result returned when loading a recoverable session. */
