@@ -49,14 +49,27 @@ export default function PresetsPanel() {
 
   const handleCopyRecipe = async (preset: StudioPreset) => {
     // Review L-5: share links use the deployed base path; a root pathname
-    // (dev/preview) falls back to the canonical '/studio/' mount.
-    const basePath = window.location.pathname === '/' ? '/studio/' : window.location.pathname;
+    // (dev/preview) falls back to the canonical '/studio/' mount. A pathname
+    // naming a file (e.g. /studio/index.html, review NEW-2) resolves to its
+    // directory; a bare mount segment (/studio) gains a trailing slash.
+    const rawPath = window.location.pathname;
+    const basePath =
+      rawPath === '/'
+        ? '/studio/'
+        : rawPath.endsWith('/')
+          ? rawPath
+          : rawPath.slice(rawPath.lastIndexOf('/') + 1).includes('.')
+            ? rawPath.slice(0, rawPath.lastIndexOf('/') + 1)
+            : `${rawPath}/`;
     const result = encodeRecipeUrl(preset, window.location.origin, undefined, basePath);
     if (result.ok) {
       setRecipeWarning(false);
       setRecipePreset(null);
       try {
-        await navigator.clipboard?.writeText(result.url);
+        // Review NEW-1: optional chaining would resolve silently (and flash
+        // success) when the Clipboard API is absent — require it explicitly.
+        if (!navigator.clipboard) throw new Error('Clipboard API unavailable');
+        await navigator.clipboard.writeText(result.url);
         flash('Copied recipe link');
       } catch {
         flash('Clipboard unavailable — use Export Preset JSON instead');
