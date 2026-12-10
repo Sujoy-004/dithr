@@ -1,4 +1,4 @@
-import { Layers, Redo2, Undo2 } from 'lucide-react';
+import { FolderOpen, Layers, Redo2, Undo2 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import QualityTierBadge from '../ui/QualityTierBadge';
 
@@ -16,6 +16,10 @@ export default function Header() {
   const queueJobs = useStudioStore((s) => s.queueJobs);
   const isQueueDrawerOpen = useStudioStore((s) => s.isQueueDrawerOpen);
   const setQueueDrawerOpen = useStudioStore((s) => s.setQueueDrawerOpen);
+  const currentProjectName = useStudioStore((s) => s.currentProjectName);
+  const projectSaveStatus = useStudioStore((s) => s.projectSaveStatus);
+  const isProjectLibraryOpen = useStudioStore((s) => s.isProjectLibraryOpen);
+  const setProjectLibraryOpen = useStudioStore((s) => s.setProjectLibraryOpen);
 
   const isFallback = gpuEngine === 'webgl2';
   const canUndo = undoStack.length > 0;
@@ -64,6 +68,24 @@ export default function Header() {
             <Redo2 size={12} aria-hidden />
           </button>
         </div>
+
+        <button
+          type="button"
+          aria-label="Open Project Library"
+          aria-expanded={isProjectLibraryOpen}
+          title={currentProjectName}
+          onClick={() => setProjectLibraryOpen(!isProjectLibraryOpen)}
+          className={`flex h-6 shrink-0 items-center gap-1.5 border px-2 text-[11px] transition-colors ${
+            isProjectLibraryOpen
+              ? 'border-highlight bg-active text-max'
+              : 'border-hairline bg-raised text-highlight hover:border-border-strong hover:bg-active'
+          }`}
+        >
+          <FolderOpen size={12} aria-hidden />
+          <span className="max-w-[160px] truncate">{currentProjectName}</span>
+          {projectSaveStatus === 'saving' && <span className="text-[10px] text-dim">Saving...</span>}
+          {projectSaveStatus === 'saved' && <span className="text-[10px] text-dim">Saved</span>}
+        </button>
 
         <span
           className="truncate border border-hairline bg-raised px-1.5 py-0.5 text-[11px] font-mono text-highlight"

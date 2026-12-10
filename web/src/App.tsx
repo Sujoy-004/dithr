@@ -14,6 +14,7 @@ import RightRail from './components/layout/RightRail';
 import MobileSheet from './components/layout/MobileSheet';
 import ExportQueueDrawer from './components/panels/ExportQueueDrawer';
 import RecoveryPromptModal from './components/modals/RecoveryPromptModal';
+import ProjectLibraryModal from './components/modals/ProjectLibraryModal';
 
 /**
  * Studio shell: desktop three-column workspace (LeftRail / CenterStage / RightRail),
@@ -39,6 +40,11 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = studioTheme;
   }, [studioTheme]);
+
+  // Load the local project library list on mount (non-blocking, 04-01).
+  useEffect(() => {
+    void useStudioStore.getState().refreshProjects();
+  }, []);
 
   useEffect(() => {
     const handleResize = () => {
@@ -164,6 +170,8 @@ export default function App() {
         onRestore={handleRestoreSession}
         onDiscard={handleDiscardSession}
       />
+
+      <ProjectLibraryModal />
     </div>
   );
 }
