@@ -297,7 +297,38 @@ export async function loadSession(): Promise<RecoveredSession | null> {
 }
 
 /**
+ * Collect every mediaId protected from deletion (D-02, D-03): all ids in
+ * permanent `projects` rows (mediaIds + layer mediaIds) when the store
+ * exists, plus ids in the active sessionStorage recovery snapshot.
+ * Note: clearSession() removes SESSION_STORAGE_KEY first, so it protects
+ * only projects media, while runStartupJanitor() protects both.
+ */
+export async function collectProtectedMediaIds(
+  tx: { objectStore: (name: string) => any },
+  hasProjectsStore: boolean
+): Promise<Set<string>> {
+  const protectedIds = new Set<string>();
+  if (hasProjectsStore) {
+    try {
+      const records = (await tx.objectStore(PROJECTS_STORE).getAll()) ?? [];
+      for (const p of records) {
+        for (const id of p?.mediaIds ?? []) {
+          if (typeof id === 'string' && id.length > 0) protectedIds.add(id);
+        }
+        for (const layer of p?.state?.layers ?? []) {
+          if (typeof layer?.mediaId === 'string' && layer.mediaId.length > 0) protectedIds.add(layer.mediaId);
+        }
+      }
+    } catch { /* projects unreadable: fall through to recovery ids */ }
+  }
+  for (const id of readRecoveryMediaIds()) protectedIds.add(id);
+  return protectedIds;
+}
+
+/**
  * Purges session state from sessionStorage and clears temporary cached blobs (D-04, D-19).
+ * Hardened (D-03): never deletes blobs referenced by permanent projects;
+ * never calls .clear() when the projects store exists (Pitfall 1).
  */
 export async function clearSession(): Promise<void> {
   if (typeof sessionStorage !== 'undefined') {
@@ -311,9 +342,23 @@ export async function clearSession(): Promise<void> {
   try {
     const db = await getDb();
     if (db) {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      await tx.objectStore(STORE_NAME).clear();
-      await tx.done;
+      const hasProjectsStore = Boolean(db.objectStoreNames?.contains?.(PROJECTS_STORE));
+      if (!hasProjectsStore) {
+        // Legacy single-store v1 compatibility.
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        await tx.objectStore(STORE_NAME).clear();
+        await tx.done;
+      } else {
+        const tx = db.transaction([STORE_NAME, PROJECTS_STORE], 'readwrite');
+        const mediaStore = tx.objectStore(STORE_NAME);
+        // SESSION_STORAGE_KEY already removed above: protects projects media only.
+        const protectedIds = await collectProtectedMediaIds(tx, true);
+        const records = ((await mediaStore.getAll()) ?? []) as CachedMediaBlob[];
+        for (const record of records) {
+          if (!protectedIds.has(record.id)) await mediaStore.delete(record.id);
+        }
+        await tx.done;
+      }
     }
   } catch (err: any) {
     console.warn('[SessionRecovery] Error clearing IndexedDB media blobs:', err?.message);
@@ -329,14 +374,16 @@ export async function runStartupJanitor(): Promise<number> {
     const db = await getDb();
     if (!db) return 0;
 
-    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const hasProjectsStore = Boolean(db.objectStoreNames?.contains?.(PROJECTS_STORE));
+    const tx = db.transaction(hasProjectsStore ? [STORE_NAME, PROJECTS_STORE] : STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const records = (await store.getAll()) as CachedMediaBlob[];
+    const protectedIds = await collectProtectedMediaIds(tx, hasProjectsStore);
+    const records = ((await store.getAll()) ?? []) as CachedMediaBlob[];
     const now = Date.now();
     let evictedCount = 0;
 
     for (const record of records) {
-      if (now - record.updatedAt > MAX_BLOB_AGE_MS) {
+      if (!protectedIds.has(record.id) && now - record.updatedAt > MAX_BLOB_AGE_MS) {
         await store.delete(record.id);
         evictedCount++;
       }

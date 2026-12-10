@@ -15,6 +15,7 @@ import {
   resetDbForTesting,
   SESSION_STORAGE_KEY,
   MAX_BLOB_AGE_MS,
+  PROJECTS_STORE,
 } from '../services/sessionRecovery';
 import RecoveryPromptModal from '../components/modals/RecoveryPromptModal';
 import type { WorkspaceProjectState_v1 } from '../types/workspace';
@@ -287,3 +288,73 @@ describe('RecoveryPromptModal Component (UI-SPEC, D-04)', () => {
     expect(onDiscard).toHaveBeenCalledTimes(1);
   });
 });
+describe('Session Recovery v2 dual-store hardening (04-01 Task 2, D-02/D-03)', () => {
+  function createMockV2Db() {
+    const media = new Map<string, any>();
+    const projects = new Map<string, any>();
+    const mk = (map: Map<string, any>) => ({
+      put: vi.fn(async (r: any) => { map.set(r.id, r); }),
+      get: vi.fn(async (id: string) => map.get(id)),
+      delete: vi.fn(async (id: string) => { map.delete(id); }),
+      clear: vi.fn(async () => { map.clear(); }),
+      getAll: vi.fn(async () => Array.from(map.values())),
+    });
+    const mediaStore = mk(media);
+    const projectsStore = mk(projects);
+    return {
+      transaction: vi.fn((_names: any) => ({
+        objectStore: vi.fn((n: string) => (n === PROJECTS_STORE ? projectsStore : mediaStore)),
+        done: Promise.resolve(),
+      })),
+      get: vi.fn(async (s: string, id: string) => (s === PROJECTS_STORE ? projects.get(id) : media.get(id))),
+      objectStoreNames: { contains: vi.fn((n: string) => n === 'media_blobs' || n === PROJECTS_STORE) },
+      _media: media, _projects: projects, _mediaStore: mediaStore, _projectsStore: projectsStore,
+    };
+  }
+  let v2db: ReturnType<typeof createMockV2Db>;
+  const expired = () => Date.now() - (MAX_BLOB_AGE_MS + 60000);
+  const addProject = (mediaId: string) =>
+    v2db._projects.set('p1', { id: 'p1', name: 'P', mediaIds: [mediaId], state: { layers: [{ mediaId }] } });
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    v2db = createMockV2Db();
+    resetDbForTesting(v2db);
+  });
+
+  it('janitor does NOT delete >24h blob referenced by a permanent project', async () => {
+    addProject('media-proj');
+    v2db._media.set('media-proj', { id: 'media-proj', blob: new Blob(), updatedAt: expired() });
+    v2db._media.set('media-orphan', { id: 'media-orphan', blob: new Blob(), updatedAt: expired() });
+    expect(await runStartupJanitor()).toBe(1);
+    expect(v2db._media.has('media-proj')).toBe(true);
+    expect(v2db._media.has('media-orphan')).toBe(false);
+  });
+
+  it('janitor does NOT delete >24h blob referenced by active recovery snapshot', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ version: 1, timestamp: Date.now(), layers: [{ mediaId: 'media-rec' }] }));
+    v2db._media.set('media-rec', { id: 'media-rec', blob: new Blob(), updatedAt: expired() });
+    expect(await runStartupJanitor()).toBe(0);
+    expect(v2db._media.has('media-rec')).toBe(true);
+  });
+
+  it('janitor deletes expired unreferenced blobs on pass 1 and returns 0 on pass 2', async () => {
+    v2db._media.set('media-old', { id: 'media-old', blob: new Blob(), updatedAt: expired() });
+    expect(await runStartupJanitor()).toBe(1);
+    expect(await runStartupJanitor()).toBe(0);
+    expect(v2db._media.has('media-old')).toBe(false);
+  });
+
+  it('clearSession removes session + unreferenced blobs, preserves project blobs, never .clear()', async () => {
+    addProject('media-proj');
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ version: 1, timestamp: 1, layers: [{ mediaId: 'media-free' }] }));
+    v2db._media.set('media-proj', { id: 'media-proj', blob: new Blob(), updatedAt: Date.now() });
+    v2db._media.set('media-free', { id: 'media-free', blob: new Blob(), updatedAt: Date.now() });
+    await clearSession();
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    expect(v2db._mediaStore.clear).not.toHaveBeenCalled();
+    expect(v2db._media.has('media-proj')).toBe(true);
+    expect(v2db._media.has('media-free')).toBe(false);
+  });
+});
+

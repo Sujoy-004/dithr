@@ -4,7 +4,7 @@ import { useStudioStore } from '../store/useStudioStore';
 import { clearMediaRegistry, registerMediaBlob } from '../store/mediaRegistry';
 import { DEFAULT_TONE, DEFAULT_ASCII, DEFAULT_PROCESSING, DEFAULT_POST_PROCESSING } from '../store/defaults';
 import { resetDbForTesting, upgradeDithrDb, DB_VERSION, PROJECTS_STORE, SESSION_STORAGE_KEY } from '../services/sessionRecovery';
-import { createProject, saveProject, listProjects, getProject, loadProjectMedia, getLastActiveProjectId, ACTIVE_PROJECT_STORAGE_KEY } from '../services/projectStorage';
+import { createProject, saveProject, listProjects, getProject, loadProjectMedia, getLastActiveProjectId, ACTIVE_PROJECT_STORAGE_KEY, duplicateProject, deleteProject } from '../services/projectStorage';
 import type { WorkspaceProjectState_v1 } from '../types/workspace';
 
 function makeState(layerId: string, mediaId: string | null = null): WorkspaceProjectState_v1 {
@@ -193,5 +193,30 @@ describe('04-01 Task 1 projectStorage', () => {
     expect(s.projectSaveStatus).toBe('idle');
     expect(getLastActiveProjectId()).toBeNull();
     expect(localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY)).toBeNull();
+  });
+  it('duplicate A->B then deleting A keeps shared blob for B; deleting B removes it (04-01 Task 2)', async () => {
+    const blob = new Blob(['shared'], { type: 'image/png' });
+    const a = await createProject('Alpha', makeState('layer-a', 'm1'), new Map([['m1', blob]]));
+    const b = await duplicateProject(a.record!.id);
+    expect(b).not.toBeNull();
+    expect(b!.id).not.toBe(a.record!.id);
+    expect(b!.name).toBe('Alpha Copy');
+    expect(b!.revision).toBe(1);
+    expect(b!.createdAt).toBe(b!.updatedAt);
+    expect(new Set(mockDb._media.get('m1').projectIds)).toEqual(new Set([a.record!.id, b!.id]));
+    await deleteProject(a.record!.id);
+    expect(mockDb._projects.has(a.record!.id)).toBe(false);
+    expect(mockDb._media.get('m1')?.blob).toBe(blob);
+    await deleteProject(b!.id);
+    expect(mockDb._media.has('m1')).toBe(false);
+  });
+
+  it('deleting a project whose blob is in active recovery snapshot preserves the blob (D-02/D-03)', async () => {
+    const blob = new Blob(['shared'], { type: 'image/png' });
+    const a = await createProject('Alpha', makeState('layer-a', 'm1'), new Map([['m1', blob]]));
+    sessionStorage.setItem('dithr_active_session_v1', JSON.stringify({ version: 1, timestamp: 1, layers: [{ mediaId: 'm1' }], projectId: a.record!.id }));
+    await deleteProject(a.record!.id);
+    expect(mockDb._projects.has(a.record!.id)).toBe(false);
+    expect(mockDb._media.get('m1')?.blob).toBe(blob);
   });
 });
