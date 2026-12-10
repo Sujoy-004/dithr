@@ -21,7 +21,7 @@
 - [x] **Phase 1: Reliability & Performance Foundation** (5/5 plans) — completed 2026-11-22
 - [x] **Phase 2: Shader Engine 2.0 & Advanced FX** - Composable TSL multi-effect pass pipeline, corrected Rec. 601/709 color math, Web Audio FFT audio reactivity, advanced CRT/VHS analog emulation, and 3D ASCII point cloud rendering. (completed 2026-11-23)
 - [x] **Phase 3: Creative Workspace & Export Studio** - Non-destructive Undo/Redo history stack, session crash recovery, multi-layer composition, keyframe parameter timeline, before/after split view, and preview-faithful export queue. (completed 2026-12-07)
-- [ ] **Phase 4: Local Project Library & Portable Sharing** - Named projects in IndexedDB (`idb`) with durable debounced autosave, versioned JSON preset import/export, and compressed URL hash recipe sharing (`#recipe=...`).
+- [x] **Phase 4: Local Project Library & Portable Sharing** - Named projects in IndexedDB (`idb`) with durable debounced autosave, versioned JSON preset import/export, and compressed URL hash recipe sharing (`#recipe=...`). (completed 2026-12-10)
 
 ## Phase Details
 
@@ -132,17 +132,17 @@ Plans:
   2. Active project modifications autosave to IndexedDB with debouncing and zero GPU rendering hiccups, tracking dirty media separately from state changes and protecting against stale async writes, quota exhaustion, and recovery-snapshot overwrites.
   3. User can export and import versioned, standalone JSON preset files for portable visual configurations (shader stacks, parameters, tone/processing, and custom ASCII ramps) without an account, remaining backwards-compatible with existing preset JSON.
   4. User can copy and load portable visual recipes via compressed URL hash links (`#recipe=...`) reusing the canonical `StudioPreset` schema with zero server infrastructure, no embedded user media/layers/timelines, and a JSON fallback if exceeding safe URL length limits.
-**Plans:** 3 plans
+**Plans:** 3/3 plans complete
 
 Plans:
 **Wave 1**
-- [ ] 04-01-PLAN.md — Local Project Library (`dithr_cache_db` v2), Media Ownership Tracking & Hardened Janitor (PERSIST-01)
+- [x] 04-01-PLAN.md — Local Project Library (`dithr_cache_db` v2), Media Ownership Tracking & Hardened Janitor (PERSIST-01)
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 04-02-PLAN.md — Durable Debounced Autosave, Dirty-Media Tracking, Monotonic Guard & Crash Recovery Coexistence (PERSIST-02)
+- [x] 04-02-PLAN.md — Durable Debounced Autosave, Dirty-Media Tracking, Monotonic Guard & Crash Recovery Coexistence (PERSIST-02)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 04-03-PLAN.md — Versioned JSON Presets (`dithr-preset` v1) & Serverless `#recipe=...` URL Sharing (PERSIST-03, PERSIST-05)
+- [x] 04-03-PLAN.md — Versioned JSON Presets (`dithr-preset` v1) & Serverless `#recipe=...` URL Sharing (PERSIST-03, PERSIST-05)
 
 ---
 
@@ -156,7 +156,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Reliability & Performance Foundation | 5/5 | Planning complete | - |
 | 2. Shader Engine 2.0 & Advanced FX | 6/6 | Complete    | 2026-11-23 |
 | 3. Creative Workspace & Export Studio | 8/8 | Complete    | 2026-12-07 |
-| 4. Local Project Library & Portable Sharing | 0/3 | Planned | - |
+| 4. Local Project Library & Portable Sharing | 3/3 | Complete    | 2026-12-10 |
 
 ---
 *For archived milestone details, see .planning/milestones/*

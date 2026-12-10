@@ -41,10 +41,10 @@ Requirements for Milestone v2.0 Professional Studio. Each maps to roadmap phases
 
 ### Local Project Library & Portable Sharing
 
-- [ ] **PERSIST-01**: User can create, open, rename, duplicate, and delete multiple named creative projects in local browser IndexedDB (`idb`) with automatic schema version migrations and explicit media ownership/reference tracking so shared media is never lost and the 24-hour session janitor never deletes permanent project assets.
-- [ ] **PERSIST-02**: System automatically debounces and autosaves active project modifications to IndexedDB without blocking GPU rendering, tracking dirty media separately from state changes and guarding against stale asynchronous writes, quota exhaustion, and overwrite of newer saved state by older recovery snapshots.
-- [ ] **PERSIST-03**: User can share and load portable visual effect recipes via compressed, URL-safe hash strings (`#recipe=...`) reusing the canonical `StudioPreset` schema with zero server dependency, no embedded user media/layers/timelines, and a JSON export fallback when exceeding safe URL length limits.
-- [ ] **PERSIST-05**: User can export and import versioned, standalone JSON preset files for portable visual configurations (shader stacks, parameters, tone/processing, and custom ASCII ramps) without requiring an account, maintaining backwards compatibility with existing preset JSON.
+- [x] **PERSIST-01**: User can create, open, rename, duplicate, and delete multiple named creative projects in local browser IndexedDB (`idb`) with automatic schema version migrations and explicit media ownership/reference tracking so shared media is never lost and the 24-hour session janitor never deletes permanent project assets.
+- [x] **PERSIST-02**: System automatically debounces and autosaves active project modifications to IndexedDB without blocking GPU rendering, tracking dirty media separately from state changes and guarding against stale asynchronous writes, quota exhaustion, and overwrite of newer saved state by older recovery snapshots.
+- [x] **PERSIST-03**: User can share and load portable visual effect recipes via compressed, URL-safe hash strings (`#recipe=...`) reusing the canonical `StudioPreset` schema with zero server dependency, no embedded user media/layers/timelines, and a JSON export fallback when exceeding safe URL length limits.
+- [x] **PERSIST-05**: User can export and import versioned, standalone JSON preset files for portable visual configurations (shader stacks, parameters, tone/processing, and custom ASCII ramps) without requiring an account, maintaining backwards compatibility with existing preset JSON.
 
 ## Future Requirements (v2.1 / v3+)
 
@@ -100,11 +100,11 @@ Which phases cover which requirements. (Populated during roadmap creation).
 | WORK-05 | Phase 3 | Complete |
 | WORK-06 | Phase 3 | Complete |
 | WORK-07 | Phase 3 | Complete |
-| PERSIST-01 | Phase 4 | Pending |
-| PERSIST-02 | Phase 4 | Pending |
-| PERSIST-03 | Phase 4 | Pending |
+| PERSIST-01 | Phase 4 | Complete |
+| PERSIST-02 | Phase 4 | Complete |
+| PERSIST-03 | Phase 4 | Complete |
 | PERSIST-04 | v2.1+ (Deferred) | Deferred |
-| PERSIST-05 | Phase 4 | Pending |
+| PERSIST-05 | Phase 4 | Complete |
 | PERSIST-06 | v2.1+ (Deferred) | Deferred |
 
 **Coverage:**
