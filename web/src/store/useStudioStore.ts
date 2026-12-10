@@ -61,6 +61,7 @@ import {
   clearMediaRegistry,
   generateMediaId,
   getActiveMediaMap as collectActiveMediaMap,
+  getDirtyMediaMap as collectDirtyMediaMap,
   getMediaObjectUrl,
   pruneUnreferencedMedia,
   registerMediaBlob,
@@ -69,6 +70,7 @@ import {
   createProject,
   deleteProject,
   duplicateProject,
+  getLastActiveProjectId,
   getProject,
   listProjects,
   loadProjectMedia,
@@ -77,6 +79,7 @@ import {
   type ProjectListItem,
 } from '../services/projectStorage';
 import { clearSession, SESSION_STORAGE_KEY } from '../services/sessionRecovery';
+import { syncAutosaveBaseline } from '../services/autosaveCoordinator';
 
 export {
   DEFAULT_TONE,
@@ -222,6 +225,8 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
   projects: ProjectListItem[];
   projectSaveStatus: 'idle' | 'saving' | 'saved' | 'error';
   isProjectLibraryOpen: boolean;
+  isHydratingProject: boolean;
+  getDirtyMediaMap: () => Map<string, Blob>;
   restoreWorkspaceState: (
     snapshot: WorkspaceProjectState_v1,
     projectMeta?: {
@@ -229,6 +234,7 @@ interface StudioState extends MediaState, HistorySlice, LayersSlice, TimelineSli
       currentProjectName?: string;
       currentProjectRevision?: number;
       projectSaveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+      isHydratingProject?: boolean;
     }
   ) => void;
   setProjectLibraryOpen: (open: boolean) => void;
@@ -920,16 +926,31 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
   projects: [],
   projectSaveStatus: 'idle',
   isProjectLibraryOpen: false,
+  isHydratingProject: false,
+  getDirtyMediaMap: () => collectDirtyMediaMap(get().layers),
   setProjectLibraryOpen: (open) => set({ isProjectLibraryOpen: open }),
   setProjectSaveStatus: (projectSaveStatus) => set({ projectSaveStatus }),
   markProjectSynced: (projectId, revision, updatedAt) => {
     const s = get();
-    const projects = s.projects.map((p) => (p.id === projectId ? { ...p, revision, updatedAt } : p));
-    if (projectId === s.currentProjectId) {
-      set({ projects, currentProjectRevision: revision, projectSaveStatus: 'saved' });
-    } else {
-      set({ projects });
+    const exists = s.projects.some((p) => p.id === projectId);
+    const projects = exists
+      ? s.projects.map((p) => (p.id === projectId ? { ...p, revision, updatedAt } : p))
+      : [
+          {
+            id: projectId,
+            name: s.currentProjectName,
+            createdAt: updatedAt,
+            updatedAt,
+            revision,
+            layerCount: s.layers.length,
+            mediaIds: s.layers.flatMap((l) => (l.mediaId ? [l.mediaId] : [])),
+          },
+          ...s.projects,
+        ];
+    if (getLastActiveProjectId() !== projectId) {
+      setLastActiveProjectId(projectId);
     }
+    set({ projects, currentProjectId: projectId, currentProjectRevision: revision, projectSaveStatus: 'saved' });
   },
   refreshProjects: async () => {
     set({ projects: await listProjects() });
@@ -996,10 +1017,17 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
       currentProjectName: record.name,
       currentProjectRevision: record.revision,
       projectSaveStatus: 'saved',
+      isHydratingProject: true,
     });
-    const { mediaMap, missingMediaIds } = await loadProjectMedia(record);
-    const restored = await get().restoreSessionMedia(record.state.layers, mediaMap);
-    const missing = missingMediaIds.length > 0 ? missingMediaIds : restored.missingMediaIds;
+    let missing: string[] = [];
+    try {
+      const { mediaMap, missingMediaIds } = await loadProjectMedia(record);
+      const restored = await get().restoreSessionMedia(record.state.layers, mediaMap);
+      missing = missingMediaIds.length > 0 ? missingMediaIds : restored.missingMediaIds;
+    } finally {
+      set({ isHydratingProject: false });
+      syncAutosaveBaseline();
+    }
     if (missing.length > 0) {
       get().setErrorBanner({
         title: 'Project media could not be restored',
@@ -1776,7 +1804,7 @@ export const useStudioStore = create<StudioState>()((set, get) => ({
     stopWebcamInternal(set, get);
 
     const mediaId = generateMediaId();
-    const url = registerMediaBlob(mediaId, file);
+    const url = registerMediaBlob(mediaId, file, undefined, { dirty: true });
     activeObjectUrl = url;
     activeFile = file;
 

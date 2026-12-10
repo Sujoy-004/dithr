@@ -9,6 +9,8 @@ import type { WorkspaceLayer } from '../types/workspace';
 
 const mediaBlobs = new Map<string, Blob>();
 const mediaObjectUrls = new Map<string, string>();
+/** Media registered this session that has not yet been committed to IndexedDB (D-05). */
+const dirtyMediaIds = new Set<string>();
 
 export function generateMediaId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -17,8 +19,16 @@ export function generateMediaId(): string {
   return `media-${Math.random().toString(36).slice(2, 11)}`;
 }
 
-export function registerMediaBlob(mediaId: string, blob: Blob, existingUrl?: string): string {
+export function registerMediaBlob(
+  mediaId: string,
+  blob: Blob,
+  existingUrl?: string,
+  options?: { dirty?: boolean }
+): string {
   mediaBlobs.set(mediaId, blob);
+  if (options?.dirty === true) {
+    dirtyMediaIds.add(mediaId);
+  }
 
   const cachedUrl = mediaObjectUrls.get(mediaId);
   if (cachedUrl) {
@@ -55,6 +65,33 @@ export function getActiveMediaMap(layers: WorkspaceLayer[]): Map<string, Blob> {
     }
   }
   return activeMap;
+}
+
+export function markMediaDirty(mediaId: string): void {
+  if (mediaId) dirtyMediaIds.add(mediaId);
+}
+
+export function isMediaDirty(mediaId: string): boolean {
+  return dirtyMediaIds.has(mediaId);
+}
+
+/** Only dirty mediaIds that are actually referenced by the given layers and held in memory (D-05). */
+export function getDirtyMediaMap(layers: WorkspaceLayer[]): Map<string, Blob> {
+  const dirtyMap = new Map<string, Blob>();
+  for (const layer of layers) {
+    if (!layer.mediaId || !dirtyMediaIds.has(layer.mediaId)) continue;
+    const blob = mediaBlobs.get(layer.mediaId);
+    if (blob) {
+      dirtyMap.set(layer.mediaId, blob);
+    }
+  }
+  return dirtyMap;
+}
+
+export function clearDirtyMediaIds(ids: Iterable<string>): void {
+  for (const id of ids) {
+    dirtyMediaIds.delete(id);
+  }
 }
 
 function safeRevokeObjectUrl(url: string): void {
@@ -97,6 +134,7 @@ export function pruneUnreferencedMedia(
   for (const id of Array.from(mediaBlobs.keys())) {
     if (!referenced.has(id)) {
       mediaBlobs.delete(id);
+      dirtyMediaIds.delete(id);
     }
   }
 }
@@ -107,4 +145,5 @@ export function clearMediaRegistry(): void {
   }
   mediaObjectUrls.clear();
   mediaBlobs.clear();
+  dirtyMediaIds.clear();
 }
