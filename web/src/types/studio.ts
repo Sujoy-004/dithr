@@ -145,6 +145,14 @@ export interface StudioPreset {
   studioTheme?: StudioTheme;
 }
 
+/** Versioned portable preset payload for JSON export and #recipe= URL sharing (04-03, D-09). Visual settings only — never media, layers, or timelines. */
+export interface VersionedPresetEnvelope_v1 {
+  schema: 'dithr-preset';
+  version: 1;
+  exportedAt?: string;
+  presets: StudioPreset[];
+}
+
 /** ASCII engine parameters (SHADER-01, D-07). */
 export interface AsciiSettings {
   /** Base cell size in px */
