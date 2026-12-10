@@ -40,3 +40,7 @@ verification_evidence/
 AUDIT.md
 DESIGN.md
 PRODUCT.md
+
+# Local generated caches
+/.planning/research/.cache/
+/node_modules/
