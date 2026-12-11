@@ -9,7 +9,9 @@ Real-time retro visual transformations, shaders, and ASCII studio for images, vi
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![WebGPU](https://img.shields.io/badge/WebGPU-Three.js%20TSL-990000?style=for-the-badge&logo=webgpu&logoColor=white)](https://threejs.org/)
 
-![dithr real-time browser demonstration showing original graphic transformation into ASCII glyph art, Bayer dither, and VHS scanlines](assets/demo/rgb-ascii-studio-demo.gif)
+[![Watch the full 60-second Dithr launch film](production/dithr-launch-film/output/dithr-launch-film-60s.mp4)](production/dithr-launch-film/output/dithr-launch-film-60s.mp4)
+
+![Dithr launch film playing on loop: real-time ASCII and retro visual effects studio — original artwork and video transformed with dither, halftone, VHS, layers, timeline, audio reactivity, compare, and export](assets/demo/dithr-launch-film-loop.webp)
 
 > 🚀 **Live Studio:** [dithr.pages.dev/studio/](https://dithr.pages.dev/studio/) &nbsp;|&nbsp; 🌐 **Product Overview:** [dithr.pages.dev](https://dithr.pages.dev) &nbsp;|&nbsp; ⚡ **Quick Start:** `cd web && npm install && npm run dev`
 
